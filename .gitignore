@@ -1,0 +1,26 @@
+# Python / build artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+build/
+dist/
+YES-NK.exe
+
+# Runtime / local user data
+logs/
+screenshots/
+cache/
+configs/
+yes_nk_config.json
+
+# Node / frontend local caches
+node_modules/
+.vite/
+
+# OS / IDE local files
+.DS_Store
+Thumbs.db
+*.tmp
+*.bak

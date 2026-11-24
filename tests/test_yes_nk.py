@@ -78,7 +78,11 @@ class FakeDailyTaskHarness(DailyTask):
             def ocr(self_inner, *args, **kwargs):
                 match = kwargs.get("match")
                 box = kwargs.get("box")
-                box_name = box[4] if isinstance(box, tuple) and len(box) >= 5 else ""
+                box_name = (
+                    box[4]
+                    if isinstance(box, tuple) and len(box) >= 5
+                    else str(getattr(box, "name", "") or "")
+                )
 
                 if box_name == "lobby_nav":
                     return [FakeHit("大厅"), FakeHit("妮姬")]
@@ -114,8 +118,22 @@ class FakeDailyTaskHarness(DailyTask):
                     box = kwargs.get("box")
                     if isinstance(box, tuple) and box[0] == 0.35:
                         return FakeHit("shop_diamond_icon")
+                    bx = getattr(box, "x", None)
+                    if isinstance(bx, (int, float)) and abs(bx / 1920.0 - 0.35) < 0.02:
+                        return FakeHit("shop_diamond_icon")
                     return None
-                if feature_name in ("popup_dont_show_today", "popup_close_x"):
+                if feature_name in (
+                    "popup_dont_show_today",
+                    "popup_close_x",
+                    "shop_soldout",
+                    "outpost_spendzuan",
+                    "outpost_wipe_out_btn",
+                    "soloraid_event_end",
+                    "lianmengzhannoopen",
+                    "goddessfall_story1_accessdenied",
+                    "goddessfall_story2_accessdenied",
+                    "sync_box_on",
+                ):
                     return None
                 return FakeHit(feature_name)
 
@@ -331,7 +349,7 @@ class YesNkCoreTests(unittest.TestCase):
             self.assertTrue(out_json.exists())
 
             coco = json.loads(out_json.read_text(encoding="utf-8"))
-            self.assertEqual(len(coco["categories"]), 44)
+            self.assertGreaterEqual(len(coco["categories"]), 104)
             self.assertEqual(len(coco["images"]), len(report.matched_features))
             # 验证合成出的 ok-script 画布为 1280x720，且 bbox 为原始模板宽高
             self.assertEqual(coco["images"][0]["width"], 1280)
@@ -368,15 +386,15 @@ class YesNkCoreTests(unittest.TestCase):
             self.assertEqual(len(p_report.referenced_templates), 5)
 
     def test_preconverted_real_maa_coco_assets(self) -> None:
-        """验证仓库已内置从 Shinarin/MaaNikke 直接转换好的 40 项 1280x720 ok-script 模板。"""
+        """验证仓库已内置从 Shinarin/MaaNikke 转换好的 1280x720 ok-script 模板及 ok.FeatureSet 加载。"""
         from tools.convert_maa_assets import decode_png_rgb
 
         root = Path(__file__).resolve().parent.parent
         result_json = root / "assets" / "result.json"
         self.assertTrue(result_json.exists())
         coco = json.loads(result_json.read_text(encoding="utf-8"))
-        self.assertEqual(len(coco["categories"]), 44)
-        self.assertGreaterEqual(len(coco["images"]), 40)
+        self.assertGreaterEqual(len(coco["categories"]), 104)
+        self.assertGreaterEqual(len(coco["images"]), 100)
         self.assertEqual(len(coco["images"]), len(coco["annotations"]))
 
         for img_meta, ann in zip(coco["images"], coco["annotations"]):
@@ -395,13 +413,69 @@ class YesNkCoreTests(unittest.TestCase):
         self.assertEqual((sample_w, sample_h), (1280, 720))
         self.assertTrue(any(b != 0 for b in sample_rgb))
 
+        # 交叉校验 yes_nk/tasks/*.py 中显式使用的全部特征名均在 assets/result.json 中登记
+        import ast
+
+        cat_names = {c["name"] for c in coco["categories"]}
+        for task_file in sorted((root / "yes_nk" / "tasks").glob("*.py")):
+            tree = ast.parse(task_file.read_text(encoding="utf-8"))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Call):
+                    fn = (
+                        node.func.attr
+                        if isinstance(node.func, ast.Attribute)
+                        else getattr(node.func, "id", "")
+                    )
+                    if fn in ("find_one", "find_feature_in_roi", "open_lobby_entry"):
+                        if (
+                            node.args
+                            and isinstance(node.args[0], ast.Constant)
+                            and isinstance(node.args[0].value, str)
+                        ):
+                            self.assertIn(
+                                node.args[0].value,
+                                cat_names,
+                                f"{task_file.name}:{node.lineno} 引用了未登记特征 {node.args[0].value}",
+                            )
+
+        # 若当前 Python 环境已接入 ok-script 运行时，校验 ok.FeatureSet 可完整加载 assets/result.json
+        from yes_nk.compat.runtime_env import ensure_ok_runtime_on_path
+
+        if ensure_ok_runtime_on_path():
+            import numpy as np
+            import ok
+
+            tm = config["template_matching"]
+            fs = ok.FeatureSet(
+                False,
+                tm["coco_feature_json"],
+                tm["default_horizontal_variance"],
+                tm["default_vertical_variance"],
+                tm["default_threshold"],
+                tm["feature_processor"],
+            )
+            dummy = np.zeros((720, 1280, 3), dtype=np.uint8)
+            self.assertTrue(fs.check_size(dummy))
+            self.assertTrue(fs.process_data())
+            self.assertEqual(len(fs.feature_dict), len(coco["images"]))
+
     def test_all_22_pipelines_in_daily_task_and_config(self) -> None:
+        from yes_nk.tasks import run_history, run_report
+
         self.assertEqual(len(ALL_PIPELINE_SPECS), 22)
         # config.py 包含 DailyTask + 全部 22 个独立任务 = 23
         self.assertEqual(len(config["onetime_tasks"]), 23)
 
-        harness = FakeDailyTaskHarness(enable_all=True)
-        summary = harness.run()
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            run_history.set_default_path(tmp_path / "task_run_history.json")
+            run_report.set_storage_dir(tmp_path)
+            try:
+                harness = FakeDailyTaskHarness(enable_all=True)
+                summary = harness.run()
+            finally:
+                run_history.set_default_path(None)
+                run_report.set_storage_dir(None)
 
         for key, _cat, _default, _cls in ALL_PIPELINE_SPECS:
             self.assertEqual(summary.get(key), "ok", f"流水线 {key} 执行未返回 ok: {summary}")

@@ -36,6 +36,7 @@ from yes_nk.utils.desktop_clone import (
 from yes_nk.utils.window_1080p import (
     WindowGeometryReport,
     evaluate_client_geometry,
+    find_nikke_hwnd,
     get_window_client_size,
     resize_client_to_16_9,
 )
@@ -77,7 +78,7 @@ class DesktopLauncherState:
     run_mode: RunMode = "desktop_clone"
     desktop_name: str = "YES_NK_Desktop"
     switch_hotkey: str = "Minimize / Tray"
-    window_title: str = "NIKKE"
+    window_title: str = ""
     resolution: str = "1920x1080"
     prefer_borderless_1080p: bool = True
     auto_close_desktop_on_exit: bool = False
@@ -130,7 +131,12 @@ class DesktopClientController:
             dc.get("auto_close_desktop_on_exit", state.auto_close_desktop_on_exit)
         )
         state.game_exe_path = str(dc.get("game_exe_path", state.game_exe_path))
-        state.window_title = str(client.get("windowTitle", state.window_title))
+        raw_title = str(client.get("windowTitle", state.window_title) or "").strip()
+        state.window_title = (
+            ""
+            if raw_title.casefold() in {"nikke", "胜利女神：新的希望", "auto", "自动", "自动识别"}
+            else raw_title
+        )
         state.resolution = str(client.get("resolution", state.resolution))
         state.ocr_confidence = float(client.get("ocrConfidence", state.ocr_confidence))
         state.template_threshold = float(
@@ -227,9 +233,15 @@ class DesktopClientController:
         return clone.end_clone()
 
     def launch_in_clone_desktop(
-        self, launch_tool: bool = True, debug: bool = False
+        self,
+        launch_tool: bool = True,
+        debug: bool = False,
+        task_name: str = "全量日常一条龙",
+        run_mode: str | None = None,
     ) -> CloneLaunchOutcome:
-        """与 YES-BD2「在桌面分身跑」完全一致的前置检查与启动流程。"""
+        """与 YES-BD2「在桌面分身跑」完全一致的前置检查、投递工单与启动流程。"""
+        from yes_nk.gui.shell import clone_flow
+
         self.state.run_mode = "desktop_clone"
         self.save_state()
 
@@ -271,17 +283,29 @@ class DesktopClientController:
                 message="当前微软账户开启了「仅允许 Windows Hello 登录」，会拦截分身密码登录。",
             )
 
-        opened = clone.open_viewer(
-            launch_tool=launch_tool,
-            debug=debug,
-            move_uri=self.state.game_exe_path or None,
-        )
+        move_uri = self.state.game_exe_path or None
+        if launch_tool:
+            opened, flow_msg = clone_flow.open_clone_for_task(
+                task_name,
+                run_mode=run_mode,
+                debug=debug,
+                move_uri=move_uri,
+            )
+        else:
+            opened = clone.open_viewer(
+                launch_tool=False,
+                debug=debug,
+                move_uri=move_uri,
+            )
+            flow_msg = ""
+
         if opened:
             return CloneLaunchOutcome(
                 ok=True,
                 status="opened",
                 message=(
-                    "已打开 YES-NK 桌面分身窗口（1920×1080 独立窗口，最小化也会继续跑）。"
+                    flow_msg
+                    or "已打开 YES-NK 桌面分身窗口（1920×1080 独立窗口，最小化也会继续跑）。"
                     "首次使用请输入 Windows 账户密码（非 PIN）并勾选「记住」。"
                 ),
             )
@@ -303,21 +327,7 @@ class DesktopClientController:
         )
 
     def find_nikke_window_hwnd(self) -> int:
-        if sys.platform != "win32":
-            return 0
-        try:
-            import ctypes
-
-            user32 = ctypes.windll.user32
-            for title in (self.state.window_title, "NIKKE", "胜利女神：新的希望"):
-                if not title:
-                    continue
-                hwnd = int(user32.FindWindowW(None, title))
-                if hwnd > 0:
-                    return hwnd
-        except Exception:
-            return 0
-        return 0
+        return find_nikke_hwnd(self.state.window_title)
 
     def inspect_live_window(self, dpi_scale_percent: int = 100) -> WindowGeometryReport:
         hwnd = self.find_nikke_window_hwnd()

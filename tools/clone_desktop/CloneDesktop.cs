@@ -135,6 +135,21 @@ static class Program
     static extern bool WTSIsChildSessionsEnabled(out bool enabled);
     [DllImport("wtsapi32.dll")]
     static extern bool WTSGetChildSessionId(out uint sessionId);
+    [DllImport("user32.dll")]
+    static extern bool SetProcessDpiAwarenessContext(IntPtr value);
+    [DllImport("user32.dll")]
+    static extern bool SetProcessDPIAware();
+
+    static void EnableDpiAwareness()
+    {
+        try
+        {
+            if (SetProcessDpiAwarenessContext(new IntPtr(-4))) return;
+        }
+        catch { }
+        try { SetProcessDPIAware(); }
+        catch { }
+    }
 
     const string Title = "YES-NK 桌面分身";
     // 固定 1920x1080 基准桌面分辨率，外层窗口按 SmartSizing 自动等比缩放显示
@@ -649,6 +664,7 @@ static class Program
     [STAThread]
     static int Main(string[] args)
     {
+        EnableDpiAwareness();
         Directory.CreateDirectory(dataDir);
         string command = args.Length > 0 ? args[0] : "";
         if (command == "-check")
@@ -735,7 +751,10 @@ static class Program
         }
 
         Log("viewer start, user " + account + (fromSaved ? " (saved password)" : ""));
-        var form = new Form { Text = Title + "（连接中）", Width = 1360, Height = 820 };
+        Rectangle work = Screen.PrimaryScreen != null ? Screen.PrimaryScreen.WorkingArea : new Rectangle(0, 0, 1920, 1080);
+        int formWidth = Math.Max(1000, Math.Min(1600, (int)(work.Width * 0.85)));
+        int formHeight = Math.Max(620, Math.Min(940, (int)(work.Height * 0.86)));
+        var form = new Form { Text = Title + "（连接中）", Width = formWidth, Height = formHeight };
         Icon icon = SystemIcons.Application;
         try { icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
         form.Icon = icon;
@@ -775,7 +794,15 @@ static class Program
                 try { ocx.SecuredSettings2.KeyboardHookMode = 1; } catch { }
                 try { ocx.AdvancedSettings7.EnableCredSspSupport = true; } catch { }
                 object yes = true;
-                ((IMsRdpExtendedSettings)rdp.Ocx).put_Property("ConnectToChildSession", ref yes);
+                var ext = (IMsRdpExtendedSettings)rdp.Ocx;
+                ext.put_Property("ConnectToChildSession", ref yes);
+                try
+                {
+                    object scale100 = (uint)100;
+                    ext.put_Property("DesktopScaleFactor", ref scale100);
+                    ext.put_Property("DeviceScaleFactor", ref scale100);
+                }
+                catch { }
                 Log("connecting");
                 ocx.Connect();
             }

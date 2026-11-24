@@ -1,58 +1,289 @@
-"""启动游戏与登录奖励领取任务（对应 MaaNikke StartGame + LoginReward 流水线）。"""
+"""启动游戏与登录奖励领取任务（对齐 MaaNikke StartGame + LoginRewards 闭环流水线）。"""
 
 from __future__ import annotations
 
 from yes_nk.scene.NikkeScene import NikkeROI
 from yes_nk.tasks.BaseNikkeTask import BaseNikkeTask
 
+_START_CLICK_ROI = (0.28, 0.70, 0.72, 0.97)
+
 
 class AutoLoginTask(BaseNikkeTask):
+    frozen_retry = True
+
     def __init__(self, *args, **kwargs) -> None:
         super().__init__(*args, **kwargs)
         self.name = "启动登录与签到奖励"
-        self.description = "检测国服客户端进入界面，处理“点击继续”、每日签到与版本公告弹窗直至稳定到达大厅。"
+        self.description = (
+            "检测国服客户端进入界面，处理热更新、系统公告、“点击开始”、月卡（30天补给品）、"
+            "累计登录活动与全新角色弹窗直至稳定到达大厅；遇维护或未登录账号时快速失败。"
+        )
         self.default_config.update(
             {
-                "最大等待进入大厅次数": 12,
+                "最大等待进入大厅次数": 18,
                 "清理每日签到与限时礼包弹窗": True,
             }
         )
         for k, v in self.default_config.items():
             self.config.setdefault(k, v)
 
+    def _check_fatal_login_state(self) -> str | None:
+        """检测维护中或未登录账号页面（微信/QQ登陆），命中即返回明确失败原因。"""
+        if self.has_ocr(
+            NikkeROI.FULL_CENTER,
+            ["正在维护", "维护中"],
+            name="login_maintenance_check",
+        ):
+            return "游戏正在维护中，已中止自动登录"
+        if self.has_ocr(
+            NikkeROI.FULL_CENTER,
+            ["微信登陆", "QQ登陆", "微信登录", "QQ登录"],
+            name="login_auth_required_check",
+        ):
+            return "检测到未登录账号界面（微信/QQ登陆），请先手动登录游戏"
+        return None
+
+    def _handle_hot_update(self) -> bool:
+        """处理热更新提示弹窗与下载进度等待（startgame: updategame / confirmupdating）。"""
+        if self.has_ocr(
+            NikkeROI.POPUP_CENTER_DIALOG,
+            ["后台下载", "建议在", "是否继续"],
+            name="login_update_prompt",
+        ):
+            self._last_step_label = "确认游戏热更新"
+            if self.click_ocr(
+                ["确认", "确定"],
+                NikkeROI.POPUP_CENTER_DIALOG,
+                wait_after=0.8,
+                name="login_update_confirm",
+            ):
+                self.notify_progress()
+                self.log_info("已确认游戏热更新下载")
+                return True
+        if self.has_ocr(
+            NikkeROI.FULL_CENTER,
+            ["正在下载", "下载状态推送"],
+            name="login_update_downloading",
+        ):
+            self._last_step_label = "等待游戏热更新下载"
+            self.log_info("正在下载游戏更新资源，等待中...")
+            self._timed_sleep(1.5)
+            return True
+        return False
+
+    def _handle_login_notice(self) -> bool:
+        """处理“亲爱的指挥官”/“活动公告”/“系统公告”/“一周内不再显示”（startgame + loginrewards）。"""
+        has_notice = self.has_ocr(
+            NikkeROI.LOGIN_NOTICE_HEADER,
+            ["亲爱的指挥官", "活动公告", "系统公告"],
+            name="login_notice_header",
+        ) or self.has_ocr(
+            NikkeROI.FULL_CENTER,
+            ["亲爱的指挥官", "一周内不再显示"],
+            name="login_notice_body",
+        )
+        if not has_notice:
+            return False
+
+        self._last_step_label = "关闭登录公告"
+        if self.has_ocr(
+            NikkeROI.FULL_CENTER,
+            ["一周内不再显示", "一周内", "不再显示"],
+            name="login_notice_aweek",
+        ):
+            if not self.click_ocr(
+                ["一周内不再显示", "不再显示"],
+                NikkeROI.POPUP_CENTER_DIALOG,
+                wait_after=0.3,
+                name="login_notice_aweek_click",
+            ):
+                self.notify_pressed()
+                self.click_relative(488.0 / 1280.0, 538.0 / 720.0)
+                self._wait_step(0.3)
+
+        close_x = self._find_any_popup_close_x()
+        if close_x is not None:
+            self.notify_pressed()
+            self.click_box(close_x)
+            self._wait_step(0.6)
+            self.nikke_scene.record_popup_dismissed()
+            self.notify_progress()
+            return True
+        if self.click_ocr(
+            ["关闭"],
+            NikkeROI.POPUP_TOP_RIGHT_CLOSE,
+            wait_after=0.6,
+            name="login_notice_close",
+        ):
+            self.nikke_scene.record_popup_dismissed()
+            self.notify_progress()
+            return True
+        return False
+
+    def _handle_post_login_overlays(self) -> bool:
+        """处理登录后的月卡（30天补给品）、累计登录活动、全新角色推荐与公告弹窗。"""
+        if self._handle_login_notice():
+            return True
+
+        # 1. 月卡奖励：30天补给品
+        if self.has_ocr(
+            NikkeROI.FULL_CENTER,
+            ["30天补给品", "30天"],
+            name="login_mooncard_check",
+        ):
+            self._last_step_label = "领取月卡（30天补给品）"
+            if self.click_ocr(
+                ["点击领取", "领取奖励", "确认"],
+                NikkeROI.FULL_CENTER,
+                wait_after=0.8,
+                name="login_mooncard_claim",
+            ):
+                self.dismiss_popups_until_clear(max_rounds=2)
+                self.notify_progress()
+                self.log_info("已领取 30 天补给品月卡奖励")
+                return True
+
+        # 2. 累计登录活动：活动期间 / 累计登录 -> 全部领取 / 点击领取 -> 关闭
+        if self.has_ocr(
+            NikkeROI.FULL_CENTER,
+            ["活动期间", "累计登录"],
+            name="login_event_reward_check",
+        ):
+            self._last_step_label = "领取累计登录活动奖励"
+            self.confirm_click_ocr(
+                "领取累计登录活动",
+                ["全部领取", "点击领取", "确定"],
+                NikkeROI.FULL_CENTER,
+                harmless=False,
+                wait_after=0.8,
+                name="login_event_claim",
+            )
+            self.click_ocr(
+                ["点击领取", "领取奖励", "跳过"],
+                NikkeROI.FULL_CENTER,
+                wait_after=0.6,
+                name="login_event_reward_popup",
+            )
+            close_x = self._find_any_popup_close_x()
+            self.notify_pressed()
+            if close_x is not None:
+                self.click_box(close_x)
+            else:
+                self.click_relative(1079.5 / 1280.0, 472.5 / 720.0)
+            self._wait_step(0.5)
+            self.nikke_scene.record_popup_dismissed()
+            self.notify_progress()
+            self.log_info("已处理累计登录活动奖励弹窗")
+            return True
+
+        # 3. 全新角色宣传弹窗
+        if self._dismiss_pass_recommend_popup():
+            self.notify_progress()
+            return True
+
+        # 4. 其余通用每日签到/确认弹窗
+        if self.confirm_click_ocr(
+            "领取签到奖励",
+            ["全部领取", "点击领取", "领取", "签到"],
+            NikkeROI.POPUP_CENTER_DIALOG,
+            harmless=False,
+            wait_after=0.6,
+            name="login_checkin_claim",
+        ):
+            self.dismiss_popups_until_clear(max_rounds=2)
+            self.log_info("已领取登录签到奖励")
+            return True
+
+        if self.handle_common_popups():
+            return True
+
+        return False
+
     def run(self) -> bool:
         self.log_info("开始执行：启动登录与签到奖励")
-        max_rounds = int(self.config.get("最大等待进入大厅次数", 12))
+        max_rounds = int(self.config.get("最大等待进入大厅次数", 18))
+        clear_overlays = bool(self.config.get("清理每日签到与限时礼包弹窗", True))
+        saw_login_flow = False
+        customer_center_idle = 0
+        post_login_overlay_checks = 0
+        lobby_overlays_clear = False
 
         for idx in range(max_rounds):
-            if self.in_lobby():
+            frame = self.watch_frame(self.capture_frame())
+            if self.in_lobby(frame):
+                # 仅在确实走过登录流程或有实帧时，在确认大厅前额外检查登录后月卡/活动弹窗直至清空
+                if (
+                    clear_overlays
+                    and not lobby_overlays_clear
+                    and post_login_overlay_checks < 4
+                    and (saw_login_flow or frame is not None)
+                ):
+                    post_login_overlay_checks += 1
+                    if self._handle_post_login_overlays():
+                        saw_login_flow = True
+                        continue
+                    lobby_overlays_clear = True
+                self.notify_progress()
+                self.nikke_scene.set_logged_in(True)
                 self.log_info("已稳定进入国服主大厅")
                 return True
 
-            # 处理标题页“点击继续 / 进入游戏”
+            fatal_why = self._check_fatal_login_state()
+            if fatal_why:
+                self._why = fatal_why
+                self.log_error(fatal_why)
+                return False
+
+            if frame is not None and self.is_loading_screen(frame):
+                self._last_step_label = "等待登录加载"
+                saw_login_flow = True
+                customer_center_idle = 0
+                self._timed_sleep(0.8)
+                continue
+
+            if self._handle_hot_update():
+                saw_login_flow = True
+                customer_center_idle = 0
+                continue
+
+            if self._handle_login_notice():
+                saw_login_flow = True
+                customer_center_idle = 0
+                continue
+
+            self._last_step_label = "点击开始进入游戏"
             if self.click_ocr(
-                ["点击继续", "进入游戏", "开始游戏", "TOUCH TO CONTINUE"],
-                NikkeROI.POPUP_BOTTOM_DISMISS,
-                wait_after=1.5,
+                ["点击开始", "点击继续", "进入游戏", "开始游戏", "TOUCH TO CONTINUE"],
+                _START_CLICK_ROI,
+                wait_after=0.8,
                 name="login_touch_continue",
             ):
+                saw_login_flow = True
+                customer_center_idle = 0
                 self.log_info("已点击登录引导进入游戏")
                 continue
 
-            # 领取每日签到奖励弹窗
-            if self.click_ocr(
-                ["领取", "全部领取", "签到"],
-                NikkeROI.POPUP_CENTER_DIALOG,
-                wait_after=1.0,
-                name="login_checkin_claim",
-            ):
-                self.log_info("已领取登录签到奖励")
+            if clear_overlays and self._handle_post_login_overlays():
+                saw_login_flow = True
+                customer_center_idle = 0
                 continue
 
-            if self.config.get("清理每日签到与限时礼包弹窗", True) and self.handle_common_popups():
-                continue
+            if self.has_ocr(
+                NikkeROI.LOGIN_CUSTOMER_CENTER,
+                ["客户中心", "客户"],
+                name="login_customer_center",
+            ):
+                customer_center_idle += 1
+                if customer_center_idle >= 2:
+                    self._why = "停留在客户中心/未登录界面，请先手动登录游戏账号"
+                    self.log_error(self._why)
+                    return False
 
             self.log_info(f"等待加载主大厅 ({idx + 1}/{max_rounds})...")
-            self._wait_step(1.2)
+            self._wait_step(0.9)
 
-        return self.ensure_in_lobby()
+        if self.ensure_in_lobby():
+            self.nikke_scene.set_logged_in(True)
+            return True
+        self._why = self._why or "登录超时未能进入游戏大厅"
+        return False

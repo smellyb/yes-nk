@@ -38,7 +38,12 @@ class PopupGuardTrigger(BaseNikkeTriggerTask):
         # 2. 限时公告与关闭按钮守护
         if self.config.get("自动关闭限时礼包公告", True):
             close_box = self.box_of_screen(*NikkeROI.POPUP_TOP_RIGHT_CLOSE, name="popup_close")
-            close_btn = self.find_one("popup_close_x", box=close_box)
+            try:
+                close_btn = self.find_one("popup_close_x", box=close_box)
+            except ValueError as exc:
+                if "not found in featureDict" not in str(exc):
+                    raise
+                close_btn = None
             if close_btn is not None:
                 self.log_info("触发守护：关闭突发活动/礼包弹窗")
                 self.click_box(close_btn)

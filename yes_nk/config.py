@@ -1,7 +1,8 @@
 """YES-NK 应用组合根配置（完全对齐 YES-BD2 的 ok-script config 规范）。
 
 支持自动加载从 Web 配套工作台导出的 `yes_nk_config.json` 覆盖项，
-并针对 1080P 物理显示器与 Windows 桌面分身模式预设了最佳分辨率与截图后端。
+并集成 HDR WGC 截图还原、纯 GDI BitBlt 兼容补丁、OpenVINO OCR 内存上限、
+自定义 NikkeInteraction 与 scene 状态机注册。
 """
 
 from __future__ import annotations
@@ -12,6 +13,18 @@ import sys
 from typing import Any
 
 from yes_nk import __version__
+from yes_nk.compat.runtime_env import ensure_ok_runtime_on_path
+
+ensure_ok_runtime_on_path()
+
+from yes_nk.capture.hdr_wgc import install as install_hdr_aware_capture
+from yes_nk.compat.bitblt_gdi import install as install_plain_gdi_bitblt
+from yes_nk.compat.ocr_memory import install_ocr_memory_cap
+from yes_nk.compat.startup_speed import install as install_startup_speed
+from yes_nk.compat.windows_graphics import WGC_MIN_CAPTURE_SIZE, enable_windows_10_wgc
+from yes_nk.game_path import calculate_pc_exe_path
+from yes_nk.interaction.NikkeInteraction import NikkeInteraction
+from yes_nk.process_feature import process_feature
 from yes_nk.utils.desktop_clone import (
     DesktopCloneConfig,
     resolve_ok_interaction_class,
@@ -27,6 +40,23 @@ else:
 
 USER_OVERRIDE_CONFIG = PROJECT_ROOT / "yes_nk_config.json"
 LOGS_DIR = PROJECT_ROOT / "logs"
+
+
+def install_runtime_compat() -> dict[str, bool]:
+    """按 YES-BD2 顺序安全装配截图/WGC/GDI/OCR 兼容补丁（无 ok 时不报错）。"""
+    results: dict[str, bool] = {}
+    for name, fn in (
+        ("wgc", enable_windows_10_wgc),
+        ("bitblt_gdi", install_plain_gdi_bitblt),
+        ("hdr_wgc", install_hdr_aware_capture),
+        ("ocr_memory", install_ocr_memory_cap),
+        ("startup_speed", install_startup_speed),
+    ):
+        try:
+            results[name] = bool(fn())
+        except Exception:
+            results[name] = False
+    return results
 
 
 def load_user_overrides(config_path: Path = USER_OVERRIDE_CONFIG) -> dict[str, Any]:
@@ -52,21 +82,51 @@ def build_desktop_clone_config(overrides: dict[str, Any]) -> DesktopCloneConfig:
     )
 
 
+GENERIC_WINDOW_TITLES = frozenset(
+    {"", "nikke", "胜利女神：新的希望", "auto", "自动", "自动识别"}
+)
+
+
+def resolve_windows_title_filter(raw_title: Any) -> str | None:
+    """将泛化窗口标题归一化为 None（改由 exe 匹配），避免写死导致国服/国际服互相漏检。"""
+    cleaned = str(raw_title or "").strip()
+    if cleaned.casefold() in GENERIC_WINDOW_TITLES:
+        return None
+    return cleaned
+
+
+def resolve_windows_interactions(run_mode: str) -> list[Any]:
+    """对齐 YES-BD2：桌面分身与后台模式优先使用自定义 NikkeInteraction，前台兼容使用 Pynput。"""
+    if validate_run_mode(run_mode) == "foreground_compat":
+        return [resolve_ok_interaction_class("foreground_compat")]
+    return [NikkeInteraction]
+
+
+install_runtime_compat()
+
 _overrides = load_user_overrides()
 desktop_clone_config = build_desktop_clone_config(_overrides)
 _client_overrides = _overrides.get("client", {})
 
 config: dict[str, Any] = {
+    "custom_tasks": True,
     "debug": False,
+    "check_mutex": False,
     "use_gui": True,
     "config_folder": str((PROJECT_ROOT / "configs").as_posix()),
     "gui_icon": str((RESOURCE_ROOT / "assets" / "icon.png").as_posix()),
     "gui_title": "YES-NK — 胜利女神：新的希望 日常自动化",
     "version": __version__,
+    "wait_until_before_delay": 0,
+    "wait_until_check_delay": 0,
+    "wait_until_settle_time": 0,
     "ocr": {
-        "lib": "rapidocr",
-        "params": {
-            "use_openvino": False,
+        "default": {
+            "lib": "onnxocr",
+            "params": {
+                "use_openvino": True,
+                "use_npu": False,
+            },
         },
     },
     # 针对 1080P 显示器双轨适配：
@@ -74,19 +134,27 @@ config: dict[str, Any] = {
     # - 1080P 主桌面窗口化推荐使用 1600x900 或 1280x720 (严格 16:9 等比缩放)
     "supported_resolution": {
         "ratio": "16:9",
-        "min_size": (1280, 720),
+        "min_size": WGC_MIN_CAPTURE_SIZE,
         "resize_to": [(1920, 1080), (1600, 900), (1280, 720)],
     },
-    "coco_feature_json": str((RESOURCE_ROOT / "assets" / "result.json").as_posix()),
+    "template_matching": {
+        "coco_feature_json": str((RESOURCE_ROOT / "assets" / "result.json").as_posix()),
+        "default_horizontal_variance": 0.002,
+        "default_vertical_variance": 0.002,
+        "default_threshold": 0.7,
+        "feature_processor": process_feature,
+    },
     "windows": {
         "exe": ["nikke.exe", "NIKKE.exe"],
-        "title": str(_client_overrides.get("windowTitle", "NIKKE")),
-        "calculate_pc_exe_path": True,
-        "hwnd_class": "UnityWndClass",
-        "interaction": resolve_ok_interaction_class(desktop_clone_config.run_mode),
-        "capture_method": ["WGC", "BitBlt_RenderFull"],
+        "title": resolve_windows_title_filter(_client_overrides.get("windowTitle", "")),
+        "calculate_pc_exe_path": calculate_pc_exe_path,
+        "hwnd_class": None,
+        "interaction": resolve_windows_interactions(desktop_clone_config.run_mode),
+        "capture_method": ["WGC", "BitBlt_RenderFull", "ForegroundBitBlt"],
         "can_bit_blt_flip": False,
-        "check_hdr": True,
+        "check_hdr": False,
+        "force_no_hdr": False,
+        "require_bg": True,
         "force_no_dpi_scaling": True,
     },
     "start_timeout": 120,
@@ -96,9 +164,13 @@ config: dict[str, Any] = {
         "min_width": 960,
         "min_height": 640,
     },
-    "analytics": {
-        "report_url": "",
-    },
+    "log_file": "logs/yes-nk.log",
+    "error_log_file": "logs/yes-nk_error.log",
+    "screenshots_folder": "screenshots",
+    "my_app": [
+        "yes_nk.globals",
+        "Globals",
+    ],
     "onetime_tasks": [
         ["yes_nk.tasks.DailyTask", "DailyTask"],
         ["yes_nk.tasks.AutoLoginTask", "AutoLoginTask"],
@@ -126,5 +198,9 @@ config: dict[str, Any] = {
     ],
     "trigger_tasks": [
         ["yes_nk.tasks.PopupGuardTrigger", "PopupGuardTrigger"],
+    ],
+    "scene": [
+        "yes_nk.scene.NikkeScene",
+        "NikkeScene",
     ],
 }

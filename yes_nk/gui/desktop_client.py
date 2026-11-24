@@ -1,12 +1,11 @@
-"""YES-NK 原生 Windows 桌面客户端（完整对齐 YES-BD2 `淡紫 / 深色` oink-ui 界面设计）。
+"""YES-NK 原生 Windows 桌面客户端与可注入 Shell 界面（对齐 YES-BD2 单进程架构）。
 
-完全复刻 YES-BD2 视觉与交互架构：
-1. 左侧浮动圆角侧边栏（#EEECF6 / #2B2A37）：品牌头 + 圆形图标胶囊导航 + 右侧进度徽章 + 侧边栏「淡紫 / 深色」主题切换 + 底部游戏连接状态卡；
-2. 首页（今天）：118px 圆形进度 Ring + 「今日日常」主卡（一键完成日常 / 在桌面分身跑 / 打开就自动跑日常）+ 3 列统计卡 + 今日任务 & 本周与活动任务 BoardTile 瓷砖网格；
-3. 今日报表：按游戏日（05:00 刷新）展示执行记录；
-4. 任务设定：Master-Detail 左右分栏卡片（左 312px 一键运行顺序清单 + 右任务详情与预设）；
-5. 桌面分身：完整复刻 YES-BD2 CloneGuidePage（这台电脑 6 项自动检查 + 一键设定/修复 + 3 步圆形编号引导卡 + 折叠排障 + 1080P 校准）；
-6. 素材导入 / 运行日志 / 设置（HubRow 分组行卡片）。
+支持两种承载方式：
+1. 首选单进程注入（`create_shell_host` -> `yes_nk/gui/shell/install.py`）：
+   直接将侧边栏与 7 大功能页面注入到 ok-script 主窗口中，首页进度环、状态栏、今日报表、
+   启停控制与桌面分身 IPC 全部在单进程内实时联动；
+2. 独立回退窗口（`launch_desktop_client` / `--standalone-ui`）：
+   当未安装 ok-script 或显式要求预览独立窗体时，以 QMainWindow 承载同一套 Shell 组件。
 """
 
 from __future__ import annotations
@@ -15,6 +14,7 @@ from datetime import datetime
 from pathlib import Path
 import subprocess
 import sys
+from typing import Any, Callable
 
 from yes_nk import __version__
 from yes_nk.config import PROJECT_ROOT, RESOURCE_ROOT
@@ -24,8 +24,10 @@ from yes_nk.gui.controller import (
     DesktopClientController,
     get_grouped_pipelines,
 )
+from yes_nk.gui.shell import actions, autorun, clone_flow, data
 from yes_nk.gui.theme import build_shell_qss, get_tokens
-from yes_nk.utils import desktop_clone as clone
+from yes_nk.tasks import run_report
+from yes_nk.utils import desktop_clone as clone, keep_awake
 from yes_nk.utils.desktop_clone import (
     BAD,
     CLONE_TROUBLESHOOT_QA,
@@ -40,43 +42,43 @@ from yes_nk.utils.window_1080p import (
 WEEKLY_OR_EVENT_CATEGORIES = {"联盟与活动"}
 WEEKDAY_CN = ("周一", "周二", "周三", "周四", "周五", "周六", "周日")
 
+_STATE_BADGE_MAP: dict[str, tuple[str, str]] = {
+    run_report.DONE: ("完成", "ok"),
+    run_report.RUN: ("运行中", "ok"),
+    run_report.WAIT: ("等待", "muted"),
+    run_report.SKIP: ("跳过", "muted"),
+    run_report.FAIL: ("失败", "bad"),
+}
 
-def launch_desktop_client() -> int:
-    """启动与 YES-BD2 同款视觉架构的 PySide6 原生 Windows 桌面客户端。"""
-    enable_per_monitor_dpi_awareness()
 
-    try:
-        from PySide6.QtCore import QRectF, QSize, Qt, QTimer
-        from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPen, QPixmap
-        from PySide6.QtWidgets import (
-            QAbstractButton,
-            QApplication,
-            QButtonGroup,
-            QCheckBox,
-            QComboBox,
-            QFileDialog,
-            QFrame,
-            QGridLayout,
-            QHBoxLayout,
-            QLabel,
-            QLineEdit,
-            QMainWindow,
-            QMessageBox,
-            QPushButton,
-            QScrollArea,
-            QSizePolicy,
-            QStackedWidget,
-            QTextEdit,
-            QVBoxLayout,
-            QWidget,
-        )
-    except ImportError:
-        print(
-            "[YES-NK] 未检测到 PySide6，请先在 Windows 下安装依赖：\n"
-            "  pip install -r requirements.txt\n"
-            "  python desktop_launcher.py"
-        )
-        return 1
+def create_shell_host(
+    parent_window: Any = None,
+    switch_page: Callable[[Any], None] | None = None,
+    standalone: bool = False,
+) -> Any:
+    """构建 YES-NK Shell 界面宿主（可被 ok-script 主窗口或独立 QMainWindow 复用）。"""
+    from PySide6.QtCore import QObject, QRectF, Qt, QTimer
+    from PySide6.QtGui import QColor, QFont, QPainter, QPen, QPixmap
+    from PySide6.QtWidgets import (
+        QAbstractButton,
+        QApplication,
+        QButtonGroup,
+        QCheckBox,
+        QComboBox,
+        QFileDialog,
+        QFrame,
+        QGridLayout,
+        QHBoxLayout,
+        QLabel,
+        QLineEdit,
+        QMessageBox,
+        QPushButton,
+        QScrollArea,
+        QStackedWidget,
+        QTextEdit,
+        QVBoxLayout,
+        QWidget,
+    )
 
     theme_state = {"mode": "light"}
 
@@ -95,11 +97,17 @@ def launch_desktop_client() -> int:
         lbl.setWordWrap(wrap)
         return lbl
 
+    def repolish(widget: QWidget) -> None:
+        style = widget.style()
+        if style is not None:
+            style.unpolish(widget)
+            style.polish(widget)
+
     def make_button(
         text: str,
         kind: str = "secondary",
         size: str | None = None,
-        on_click=None,
+        on_click: Callable[..., Any] | None = None,
     ) -> QPushButton:
         btn = QPushButton(text)
         btn.setProperty("kind", kind)
@@ -132,9 +140,12 @@ def launch_desktop_client() -> int:
             self.setFixedSize(diameter, diameter)
 
         def set_progress(self, done: int, total: int) -> None:
-            self._done = max(0, done)
-            self._total = max(1, total)
-            self.update()
+            new_done = max(0, done)
+            new_total = max(1, total)
+            if new_done != self._done or new_total != self._total:
+                self._done = new_done
+                self._total = new_total
+                self.update()
 
         def paintEvent(self, _event) -> None:
             p = QPainter(self)
@@ -190,12 +201,14 @@ def launch_desktop_client() -> int:
             self.setFixedHeight(38)
 
         def set_selected(self, selected: bool) -> None:
-            self._selected = selected
-            self.update()
+            if self._selected != selected:
+                self._selected = selected
+                self.update()
 
         def set_badge(self, text: str) -> None:
-            self._badge = text
-            self.update()
+            if self._badge != text:
+                self._badge = text
+                self.update()
 
         def enterEvent(self, event) -> None:
             self._hovered = True
@@ -281,7 +294,11 @@ def launch_desktop_client() -> int:
         """复刻 YES-BD2 CloneGuidePage 可折叠常见问题排障项。"""
 
         def __init__(
-            self, question: str, steps: tuple[str, ...], show_folder_btn: bool, on_open_folder
+            self,
+            question: str,
+            steps: tuple[str, ...],
+            show_folder_btn: bool,
+            on_open_folder: Callable[[], None],
         ) -> None:
             super().__init__()
             col = QVBoxLayout(self)
@@ -314,54 +331,73 @@ def launch_desktop_client() -> int:
             self.body.setVisible(shown)
             self.toggle_btn.setText(("▾  " if shown else "▸  ") + self._question)
 
-    class YesNkDesktopWindow(QMainWindow):
+    class YesNkShellHost(QObject):
+        """承载 YES-NK 全部页面、侧边栏与实时状态的统一宿主。"""
+
         def __init__(self) -> None:
-            super().__init__()
+            super().__init__(parent_window)
             self.controller = DesktopClientController()
             theme_state["mode"] = self.controller.state.theme_mode
-            self.setWindowTitle(f"YES-NK v{__version__} — 胜利女神：新的希望")
-            self.resize(1120, 740)
-            self.setMinimumSize(940, 640)
-
-            icon_path = RESOURCE_ROOT / "assets" / "icon.png"
-            if icon_path.exists():
-                self.setWindowIcon(QIcon(str(icon_path)))
+            self.parent_window = parent_window
+            self._switch_page_cb = switch_page
+            self._standalone = standalone
 
             self.nav_items: dict[str, NavPillItem] = {}
+            self.pages: dict[str, QWidget] = {}
             self.page_map: dict[str, int] = {}
             self.tile_checkboxes: dict[str, QCheckBox] = {}
             self.task_row_buttons: dict[str, QPushButton] = {}
             self.step_circles: list[StepCircle] = []
             self.selected_task_key: str = next(iter(DEFAULT_DAILY_TOGGLES))
-            self.run_records: list[tuple[str, str, str]] = []
+            self._last_report_sig: Any = None
             self._setup_poll_ticks = 0
+
             self._setup_poll_timer = QTimer(self)
             self._setup_poll_timer.setInterval(1500)
             self._setup_poll_timer.timeout.connect(self._poll_clone_setup_status)
 
+            self.live_timer = QTimer(self)
+            self.live_timer.setInterval(1000)
+            self.live_timer.timeout.connect(self.refresh_live_state)
+
             self.log_box = QTextEdit()
             self.log_box.setReadOnly(True)
 
-            self._build_ui()
-            self._apply_theme(theme_state["mode"], save=False)
+            self.sidebar = self._build_sidebar()
+            self._build_all_pages()
+
+            self.stack: QStackedWidget | None = None
+            self.root_widget: QWidget | None = None
+            if self._standalone:
+                root = QWidget()
+                root.setObjectName("ShellRoot")
+                root_layout = QHBoxLayout(root)
+                root_layout.setContentsMargins(10, 10, 10, 10)
+                root_layout.setSpacing(12)
+                root_layout.addWidget(self.sidebar)
+                self.stack = QStackedWidget()
+                for idx, (key, widget) in enumerate(self.pages.items()):
+                    self.page_map[key] = idx
+                    self.stack.addWidget(widget)
+                root_layout.addWidget(self.stack, 1)
+                self.root_widget = root
+
+            self.apply_theme(theme_state["mode"], save=False)
+            data.sync_toggles_to_daily_task(self.controller.state.daily_toggles or DEFAULT_DAILY_TOGGLES)
             self._refresh_home_metrics()
             self._refresh_clone_checks()
-            self._append_log(
-                "YES-NK 桌面客户端已就绪（对齐 YES-BD2 淡紫/深色界面与 Windows 子会话桌面分身）。"
-            )
+            self.refresh_live_state()
+            self.live_timer.start()
+            self.append_log("YES-NK Shell 已就绪（单进程状态同步与桌面分身闭环已启用）。")
 
-        def _append_log(self, msg: str) -> None:
+        def append_log(self, msg: str) -> None:
             stamp = datetime.now().strftime("%H:%M:%S")
             self.log_box.append(f"[{stamp}] {msg}")
 
-        def _build_ui(self) -> None:
-            root = QWidget()
-            root.setObjectName("ShellRoot")
-            root_layout = QHBoxLayout(root)
-            root_layout.setContentsMargins(10, 10, 10, 10)
-            root_layout.setSpacing(12)
+        def _msg_parent(self) -> QWidget | None:
+            return self.parent_window if isinstance(self.parent_window, QWidget) else self.root_widget
 
-            # 左侧浮动圆角侧边栏（完全对齐 YES-BD2 Sidebar）
+        def _build_sidebar(self) -> QFrame:
             sidebar = QFrame()
             sidebar.setObjectName("ShellSidebar")
             sidebar.setFixedWidth(212)
@@ -378,7 +414,10 @@ def launch_desktop_client() -> int:
             if icon_path.exists():
                 logo_lbl.setPixmap(
                     QPixmap(str(icon_path)).scaled(
-                        32, 32, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation
+                        32,
+                        32,
+                        Qt.AspectRatioMode.KeepAspectRatio,
+                        Qt.TransformationMode.SmoothTransformation,
                     )
                 )
             else:
@@ -410,7 +449,7 @@ def launch_desktop_client() -> int:
 
             for key, label, glyph in top_nav:
                 item = NavPillItem(key, label, glyph)
-                item.clicked.connect(lambda _c=False, k=key: self._navigate(k))
+                item.clicked.connect(lambda _c=False, k=key: self.navigate(k))
                 self.nav_items[key] = item
                 sb_layout.addWidget(item)
 
@@ -418,13 +457,12 @@ def launch_desktop_client() -> int:
 
             for key, label, glyph in bottom_nav:
                 item = NavPillItem(key, label, glyph)
-                item.clicked.connect(lambda _c=False, k=key: self._navigate(k))
+                item.clicked.connect(lambda _c=False, k=key: self.navigate(k))
                 self.nav_items[key] = item
                 sb_layout.addWidget(item)
 
             sb_layout.addSpacing(8)
 
-            # 侧边栏「淡紫 / 深色」主题分段切换（复刻 YES-BD2）
             seg_wrap = QFrame()
             seg_wrap.setProperty("segmented", True)
             seg_row = QHBoxLayout(seg_wrap)
@@ -441,48 +479,42 @@ def launch_desktop_client() -> int:
             self.btn_theme_dark.setCursor(Qt.CursorShape.PointingHandCursor)
             self.theme_group.addButton(self.btn_theme_light)
             self.theme_group.addButton(self.btn_theme_dark)
-            self.btn_theme_light.clicked.connect(lambda: self._apply_theme("light", save=True))
-            self.btn_theme_dark.clicked.connect(lambda: self._apply_theme("dark", save=True))
+            self.btn_theme_light.clicked.connect(lambda: self.apply_theme("light", save=True))
+            self.btn_theme_dark.clicked.connect(lambda: self.apply_theme("dark", save=True))
             seg_row.addWidget(self.btn_theme_light, 1)
             seg_row.addWidget(self.btn_theme_dark, 1)
             sb_layout.addWidget(seg_wrap)
 
             sb_layout.addSpacing(8)
 
-            # 底部游戏连接状态卡（复刻 YES-BD2 _StatusFooter）
             footer = QFrame()
             footer.setObjectName("StatusFooter")
             f_col = QVBoxLayout(footer)
             f_col.setContentsMargins(12, 10, 12, 10)
             f_col.setSpacing(2)
             self.footer_headline = make_label("未连接游戏", "h3")
-            self.footer_line1 = make_label("开始时会自动连接 nikke.exe", "muted")
+            self.footer_line1 = make_label("开始时会自动连接 nikke.exe", "muted", wrap=True)
             self.footer_line2 = make_label(f"目标 {self.controller.state.resolution}", "muted")
             f_col.addWidget(self.footer_headline)
             f_col.addWidget(self.footer_line1)
             f_col.addWidget(self.footer_line2)
             sb_layout.addWidget(footer)
+            return sidebar
 
-            root_layout.addWidget(sidebar)
-
-            # 右侧页面容器
-            self.pages = QStackedWidget()
-            page_builders = (
-                ("home", self._build_home_page()),
-                ("report", self._build_report_page()),
-                ("tasks", self._build_tasks_page()),
-                ("clone", self._build_desktop_clone_page()),
-                ("maa", self._build_maa_import_page()),
-                ("logs", self._build_log_page()),
-                ("settings", self._build_settings_page()),
+        def _build_all_pages(self) -> None:
+            builders = (
+                ("home", self._build_home_page),
+                ("report", self._build_report_page),
+                ("tasks", self._build_tasks_page),
+                ("clone", self._build_desktop_clone_page),
+                ("maa", self._build_maa_import_page),
+                ("logs", self._build_log_page),
+                ("settings", self._build_settings_page),
             )
-            for idx, (key, widget) in enumerate(page_builders):
-                self.page_map[key] = idx
-                self.pages.addWidget(widget)
-            root_layout.addWidget(self.pages, 1)
-
-            self.setCentralWidget(root)
-            self._navigate("home")
+            for key, builder in builders:
+                page = builder()
+                page.setObjectName(f"YesNkPage_{key}")
+                self.pages[key] = page
 
         def _wrap_scroll_page(self, title: str, sub: str, action_widgets=None):
             scroll = QScrollArea()
@@ -512,10 +544,9 @@ def launch_desktop_client() -> int:
 
         def _build_home_page(self) -> QWidget:
             now = datetime.now()
-            today_str = f"{now.month}月{now.day}日 {WEEKDAY_CN[now.weekday()]} · 下次刷新 明天 05:00"
+            today_str = f"{now.month}月{now.day}日 {WEEKDAY_CN[now.weekday()]} · 游戏日 05:00 刷新"
             scroll, body, _t, _s = self._wrap_scroll_page("今天", today_str)
 
-            # 1. Hero Card（Ring + 今日日常 + 一键完成日常 / 在桌面分身跑 + 自动运行勾选项）
             hero = make_card()
             hero_row = QHBoxLayout(hero)
             hero_row.setContentsMargins(24, 20, 24, 20)
@@ -527,14 +558,15 @@ def launch_desktop_client() -> int:
             mid = QVBoxLayout()
             mid.setSpacing(4)
             mid.addStretch(1)
-            mid.addWidget(make_label("今日日常", "eyebrow"))
-            self.hero_title = make_label("还剩 16 项", "huge")
+            self.hero_eyebrow = make_label("今日日常", "eyebrow")
+            self.hero_title = make_label("还剩 0 项", "huge")
             self.hero_sub = make_label("已接入全部 22 条 MaaNikke 转换流水线与 40 项 COCO 模板", "sub", wrap=True)
+            mid.addWidget(self.hero_eyebrow)
             mid.addWidget(self.hero_title)
             mid.addWidget(self.hero_sub)
             btn_row = QHBoxLayout()
             btn_row.setContentsMargins(0, 8, 0, 0)
-            btn_row.addWidget(make_button("看今日报表", "secondary", on_click=lambda: self._navigate("report")))
+            btn_row.addWidget(make_button("看今日报表", "secondary", on_click=lambda: self.navigate("report")))
             btn_row.addStretch(1)
             mid.addLayout(btn_row)
             mid.addStretch(1)
@@ -543,15 +575,28 @@ def launch_desktop_client() -> int:
             right = QVBoxLayout()
             right.setSpacing(8)
             right.addStretch(1)
-            btn_start_all = make_button(
-                "一键完成日常", "primary", "lg", on_click=lambda: self._on_launch_direct_ok(debug=False)
-            )
-            btn_start_clone = make_button(
-                "在桌面分身跑", "secondary", on_click=lambda: self._on_run_in_clone(launch_tool=True, debug=False)
-            )
-            right.addWidget(btn_start_all)
-            right.addWidget(btn_start_clone)
 
+            self.hero_idle_panel = QWidget()
+            idle_col = QVBoxLayout(self.hero_idle_panel)
+            idle_col.setContentsMargins(0, 0, 0, 0)
+            idle_col.setSpacing(8)
+            idle_col.addWidget(
+                make_button("一键完成日常", "primary", "lg", on_click=lambda: self._on_start_daily("all"))
+            )
+            idle_col.addWidget(
+                make_button(
+                    "只跑今日剩余",
+                    "secondary",
+                    on_click=lambda: self._on_start_daily("incomplete"),
+                )
+            )
+            idle_col.addWidget(
+                make_button(
+                    "在桌面分身跑",
+                    "secondary",
+                    on_click=lambda: self._on_run_in_clone(launch_tool=True, debug=False),
+                )
+            )
             self.cb_autorun = QCheckBox("打开就自动跑日常")
             self.cb_autorun.setChecked(self.controller.state.autorun_enabled)
             self.cb_autorun_clone = QCheckBox("在桌面分身跑")
@@ -559,39 +604,50 @@ def launch_desktop_client() -> int:
             self.cb_autorun_clone.setEnabled(self.controller.state.autorun_enabled)
             self.cb_autorun.toggled.connect(self._on_autorun_changed)
             self.cb_autorun_clone.toggled.connect(self._on_autorun_changed)
-            right.addWidget(self.cb_autorun)
-            right.addWidget(self.cb_autorun_clone)
+            idle_col.addWidget(self.cb_autorun)
+            idle_col.addWidget(self.cb_autorun_clone)
+            right.addWidget(self.hero_idle_panel)
+
+            self.hero_running_panel = QWidget()
+            run_col = QVBoxLayout(self.hero_running_panel)
+            run_col.setContentsMargins(0, 0, 0, 0)
+            run_col.setSpacing(8)
+            self.btn_pause_resume = make_button("暂停", "secondary", "lg", on_click=self._on_toggle_pause)
+            self.btn_stop_run = make_button("停止", "danger", "lg", on_click=self._on_stop_task)
+            run_col.addWidget(self.btn_pause_resume)
+            run_col.addWidget(self.btn_stop_run)
+            self.hero_running_panel.hide()
+            right.addWidget(self.hero_running_panel)
+
             right.addStretch(1)
             hero_row.addLayout(right)
             body.addWidget(hero)
 
-            # 2. 3-Column Stat Row（今日报表 / 桌面分身 / 1080P 窗口）
             stat_row = QHBoxLayout()
             stat_row.setSpacing(12)
 
-            self.stat_report_val = make_label("0", "big")
+            self.stat_report_val = make_label("0 项", "big")
             self.stat_report_foot = make_label("今天还没跑，跑完会记录在这里", "muted", wrap=True)
             stat_row.addWidget(
-                self._make_stat_card("今日报表", self.stat_report_val, self.stat_report_foot, lambda: self._navigate("report")),
+                self._make_stat_card("今日报表", self.stat_report_val, self.stat_report_foot, lambda: self.navigate("report")),
                 1,
             )
 
             self.stat_clone_val = make_label("子会话", "big")
             self.stat_clone_foot = make_label("1920×1080 独立窗口 · 点这里检查与设定", "muted", wrap=True)
             stat_row.addWidget(
-                self._make_stat_card("桌面分身", self.stat_clone_val, self.stat_clone_foot, lambda: self._navigate("clone")),
+                self._make_stat_card("桌面分身", self.stat_clone_val, self.stat_clone_foot, lambda: self.navigate("clone")),
                 1,
             )
 
             self.stat_res_val = make_label(self.controller.state.resolution, "big")
             self.stat_res_foot = make_label("16:9 客户区校验 · 支持 1080P 屏幕", "muted", wrap=True)
             stat_row.addWidget(
-                self._make_stat_card("游戏窗口", self.stat_res_val, self.stat_res_foot, lambda: self._navigate("clone")),
+                self._make_stat_card("游戏窗口", self.stat_res_val, self.stat_res_foot, lambda: self.navigate("clone")),
                 1,
             )
             body.addLayout(stat_row)
 
-            # 3. 今日任务 BoardTile 瓷砖网格
             daily_head = QHBoxLayout()
             daily_head.addWidget(make_label("今日任务", "h2"))
             daily_head.addStretch(1)
@@ -621,7 +677,6 @@ def launch_desktop_client() -> int:
 
             body.addLayout(daily_grid)
 
-            # 4. 本周与活动任务
             week_head = QHBoxLayout()
             week_head.addWidget(make_label("本周与活动任务", "h2"))
             week_head.addStretch(1)
@@ -651,8 +706,7 @@ def launch_desktop_client() -> int:
             col.setSpacing(8)
 
             top = QHBoxLayout()
-            cat_tag = make_label(category, "muted")
-            top.addWidget(cat_tag, 1)
+            top.addWidget(make_label(category, "muted"), 1)
             cb = QCheckBox()
             cb.setChecked(enabled)
             cb.toggled.connect(lambda _v, k=task_name: self._on_tile_toggled(k))
@@ -666,22 +720,34 @@ def launch_desktop_client() -> int:
             title_btn.clicked.connect(lambda _c=False, k=task_name: self._open_task_detail(k))
             col.addWidget(title_btn)
 
-            status_lbl = make_label("已加入一键日常" if enabled else "不在一键日常里", "ok" if enabled else "muted")
+            status_lbl = make_label("", "muted")
             status_lbl.setObjectName(f"tile_status_{task_name}")
             col.addWidget(status_lbl)
             return tile
+
+        def _update_tile_status_label(self, task_name: str, enabled: bool) -> None:
+            lbl = self.pages["home"].findChild(QLabel, f"tile_status_{task_name}")
+            if lbl is None:
+                return
+            if data.done_today(task_name):
+                text, role = "今日已完成", "ok"
+            elif enabled:
+                text, role = "已加入一键日常", "ok"
+            else:
+                text, role = "不在一键日常里", "muted"
+            if lbl.text() != text or lbl.property("role") != role:
+                lbl.setText(text)
+                lbl.setProperty("role", role)
+                repolish(lbl)
 
         def _on_tile_toggled(self, task_name: str) -> None:
             cb = self.tile_checkboxes[task_name]
             checked = cb.isChecked()
             if self.controller.state.daily_toggles is not None:
                 self.controller.state.daily_toggles[task_name] = checked
-            lbl = self.findChild(QLabel, f"tile_status_{task_name}")
-            if lbl is not None:
-                lbl.setText("已加入一键日常" if checked else "不在一键日常里")
-                lbl.setProperty("role", "ok" if checked else "muted")
-                lbl.style().unpolish(lbl)
-                lbl.style().polish(lbl)
+            self.controller.save_state()
+            data.sync_toggles_to_daily_task(self.controller.state.daily_toggles or DEFAULT_DAILY_TOGGLES)
+            self._update_tile_status_label(task_name, checked)
             self._refresh_home_metrics()
             self._refresh_task_detail_panel()
 
@@ -690,23 +756,73 @@ def launch_desktop_client() -> int:
             self.cb_autorun_clone.setEnabled(on)
             self.controller.state.autorun_enabled = on
             self.controller.state.autorun_in_clone = self.cb_autorun_clone.isChecked()
+            self.controller.save_state()
+            if not on:
+                autorun.cancel_autorun()
 
         def _refresh_home_metrics(self) -> None:
             toggles = self.controller.state.daily_toggles or DEFAULT_DAILY_TOGGLES
             enabled_count = sum(1 for v in toggles.values() if v)
             total_count = len(toggles)
-            done_count = len([r for r in self.run_records if r[2] == "完成"])
-            self.home_ring.set_progress(done_count, max(1, enabled_count))
-            remaining = max(0, enabled_count - done_count)
-            self.hero_title.setText(f"还剩 {remaining} 项" if remaining else "今天的日常都做完了")
-            self.hero_sub.setText(
-                f"已启用 {enabled_count} / {total_count} 项日常流水线 · 桌面分身固定 1920×1080 后台运行"
+            done_count, _ = data.today_progress(toggles)
+
+            report, task = clone_flow.active_run()
+            is_running = task is not None or (report is not None and report.get("finished") is None)
+            is_remote = bool(getattr(task, "remote", False)) if is_running else False
+            is_paused = bool(getattr(task, "paused", False)) if is_running else False
+            keep_awake.apply(
+                keep_awake.level_for(
+                    running_here=bool(is_running and not is_remote),
+                    paused=is_paused,
+                    running_in_clone=bool(is_running and is_remote),
+                )
             )
+
+            if is_running:
+                self.hero_idle_panel.hide()
+                self.hero_running_panel.show()
+                self.btn_pause_resume.setText("继续" if is_paused else "暂停")
+                if is_paused:
+                    eyebrow = "桌面分身 · 已暂停" if is_remote else "已暂停"
+                else:
+                    eyebrow = "桌面分身运行中" if is_remote else "正在运行"
+                self.hero_eyebrow.setText(eyebrow)
+                t_name = str(getattr(task, "name", "") or (report or {}).get("label") or data.DAILY_TASK_NAME)
+                self.hero_title.setText(t_name)
+                stage = str(
+                    getattr(task, "current_subtask_name", "")
+                    or getattr(task, "stage", "")
+                    or (report or {}).get("current")
+                    or "准备中..."
+                )
+                self.hero_sub.setText(f"当前子步骤：{stage}")
+                if report and isinstance(report.get("rows"), list):
+                    rows = report["rows"]
+                    active_rows = [r for r in rows if r.get("state") in (run_report.DONE, run_report.RUN, run_report.WAIT, run_report.FAIL)]
+                    r_done = sum(1 for r in rows if r.get("state") == run_report.DONE)
+                    self.home_ring.set_progress(r_done, max(1, len(active_rows)))
+                else:
+                    self.home_ring.set_progress(done_count, max(1, enabled_count))
+            else:
+                self.hero_running_panel.hide()
+                self.hero_idle_panel.show()
+                self.hero_eyebrow.setText("今日日常")
+                self.home_ring.set_progress(done_count, max(1, enabled_count))
+                remaining = max(0, enabled_count - done_count)
+                if enabled_count == 0:
+                    self.hero_title.setText("尚未勾选日常项")
+                elif remaining > 0:
+                    self.hero_title.setText(f"还剩 {remaining} 项")
+                else:
+                    self.hero_title.setText("今天的日常都做完了")
+                self.hero_sub.setText(
+                    f"已启用 {enabled_count} / {total_count} 项日常流水线 · 今日已完成 {done_count} 项"
+                )
+
+            for name in self.tile_checkboxes:
+                self._update_tile_status_label(name, bool(toggles.get(name, False)))
+
             self.nav_items["tasks"].set_badge(f"{enabled_count}/{total_count}")
-            self.stat_report_val.setText(f"{len(self.run_records)} 项")
-            self.stat_report_foot.setText(
-                "点击查看今日各任务执行时间线" if self.run_records else "今天还没跑，跑完会记录在这里"
-            )
 
         def _build_report_page(self) -> QWidget:
             now = datetime.now()
@@ -714,23 +830,106 @@ def launch_desktop_client() -> int:
                 "今日报表",
                 f"{now.month}月{now.day}日 {WEEKDAY_CN[now.weekday()]} · 游戏日从 05:00 开始",
             )
+            self.report_summary_lbl = make_label("正在汇总今日运行记录...", "sub", wrap=True)
+            body.addWidget(self.report_summary_lbl)
+
             card = make_card()
             self.report_list_layout = QVBoxLayout(card)
             self.report_list_layout.setContentsMargins(20, 18, 20, 18)
-            self.report_list_layout.setSpacing(10)
-            self.report_empty_lbl = make_label(
-                "今天还没有运行记录。回到「首页」点击「一键完成日常」或「在桌面分身跑」即可开始。",
-                "sub",
-                wrap=True,
-            )
-            self.report_list_layout.addWidget(self.report_empty_lbl)
+            self.report_list_layout.setSpacing(8)
             body.addWidget(card)
             body.addStretch(1)
             return scroll
 
+        def _refresh_report_page(self) -> None:
+            active_report, _task = clone_flow.active_run()
+            entries = run_report.today_entries()
+            latest_report = run_report.latest()
+
+            rows_to_show: list[dict[str, Any]] = []
+            header_note = ""
+            if active_report and isinstance(active_report.get("rows"), list):
+                rows_to_show = [
+                    r for r in active_report["rows"] if r.get("state") != run_report.SKIP or r.get("started")
+                ]
+                header_note = f"实时进度：{active_report.get('label', data.DAILY_TASK_NAME)}（模式 {active_report.get('mode', 'all')}）"
+            elif entries:
+                rows_to_show = list(reversed(entries))
+                done_n = sum(1 for e in entries if e.get("state") == run_report.DONE)
+                header_note = f"今日已执行 {len(entries)} 条子任务，成功 {done_n} 项"
+            elif latest_report and isinstance(latest_report.get("rows"), list):
+                rows_to_show = [
+                    r for r in latest_report["rows"] if r.get("started") or r.get("state") == run_report.FAIL
+                ]
+                header_note = f"最近一次运行：{latest_report.get('label', '')}（状态 {latest_report.get('ended', '')}）"
+            else:
+                header_note = "今天还没有运行记录。回到「首页」点击「一键完成日常」或「在桌面分身跑」即可开始。"
+
+            self.report_summary_lbl.setText(header_note)
+            done_today_cnt = sum(1 for e in entries if e.get("state") == run_report.DONE)
+            self.stat_report_val.setText(f"{len(entries)} 条")
+            self.stat_report_foot.setText(
+                f"今日成功 {done_today_cnt} 项 · 点击查看明细"
+                if entries
+                else "今天还没跑，跑完会记录在这里"
+            )
+
+            sig = tuple(
+                (r.get("name"), r.get("state"), r.get("duration"), r.get("note"), r.get("finished"))
+                for r in rows_to_show
+            )
+            if sig == self._last_report_sig:
+                return
+            self._last_report_sig = sig
+
+            while self.report_list_layout.count():
+                item = self.report_list_layout.takeAt(0)
+                if item.widget() is not None:
+                    item.widget().deleteLater()
+
+            if not rows_to_show:
+                self.report_list_layout.addWidget(
+                    make_label(
+                        "今天还没有运行记录。回到「首页」点击「一键完成日常」或「在桌面分身跑」即可开始。",
+                        "sub",
+                        wrap=True,
+                    )
+                )
+                return
+
+            for idx, r in enumerate(rows_to_show):
+                if idx > 0:
+                    self.report_list_layout.addWidget(make_sep())
+                row_w = QWidget()
+                line = QHBoxLayout(row_w)
+                line.setContentsMargins(0, 4, 0, 4)
+                line.setSpacing(10)
+
+                state = str(r.get("state") or run_report.WAIT)
+                badge_txt, badge_role = _STATE_BADGE_MAP.get(state, (state, "muted"))
+                badge_lbl = make_label(f"[{badge_txt}]", badge_role)
+                badge_lbl.setFixedWidth(56)
+                line.addWidget(badge_lbl)
+
+                name_lbl = make_label(str(r.get("name") or r.get("key") or ""), "h3")
+                line.addWidget(name_lbl, 1)
+
+                dur = r.get("duration")
+                dur_str = f"{float(dur):.1f}s" if isinstance(dur, (int, float)) else "-"
+                fin = r.get("finished")
+                fin_str = (
+                    datetime.fromtimestamp(float(fin)).strftime("%H:%M:%S")
+                    if isinstance(fin, (int, float))
+                    else ""
+                )
+                note = str(r.get("note") or "")
+                meta_parts = [p for p in (dur_str, fin_str, note) if p]
+                line.addWidget(make_label(" · ".join(meta_parts), "muted"))
+                self.report_list_layout.addWidget(row_w)
+
         def _build_tasks_page(self) -> QWidget:
             btn_run = make_button(
-                "一键完成日常", "primary", on_click=lambda: self._on_launch_direct_ok(debug=False)
+                "一键完成日常", "primary", on_click=lambda: self._on_start_daily("all")
             )
             scroll, body, _t, _s = self._wrap_scroll_page(
                 "任务设定",
@@ -791,10 +990,13 @@ def launch_desktop_client() -> int:
             )
             d_actions = QHBoxLayout()
             d_actions.addWidget(
-                make_button("在桌面分身跑", "primary", on_click=lambda: self._on_run_in_clone(launch_tool=True, debug=False))
+                make_button("单独运行此项", "primary", on_click=self._on_run_selected_single_task)
             )
             d_actions.addWidget(
-                make_button("调试模式启动", "secondary", on_click=lambda: self._on_launch_direct_ok(debug=True))
+                make_button("在桌面分身跑", "secondary", on_click=lambda: self._on_run_in_clone(launch_tool=True, debug=False))
+            )
+            d_actions.addWidget(
+                make_button("调试模式启动", "secondary", on_click=lambda: self._on_start_daily("all", debug=True))
             )
             d_actions.addStretch(1)
             d_col.addLayout(d_actions)
@@ -812,7 +1014,7 @@ def launch_desktop_client() -> int:
         def _open_task_detail(self, key: str) -> None:
             self.selected_task_key = key
             self._refresh_task_detail_panel()
-            self._navigate("tasks")
+            self.navigate("tasks")
 
         def _select_task_in_page(self, key: str) -> None:
             self.selected_task_key = key
@@ -828,7 +1030,10 @@ def launch_desktop_client() -> int:
                 if any(n == key for n, _d in items):
                     cat_found = cat
                     break
-            self.detail_cat.setText(f"所属分类：{cat_found} · 当前状态：{'已加入一键日常' if enabled else '不跑'}")
+            done_txt = " · 今日已完成" if data.done_today(key) else ""
+            self.detail_cat.setText(
+                f"所属分类：{cat_found} · 当前状态：{'已加入一键日常' if enabled else '不跑'}{done_txt}"
+            )
             self.detail_toggle.blockSignals(True)
             self.detail_toggle.setChecked(enabled)
             self.detail_toggle.blockSignals(False)
@@ -836,7 +1041,7 @@ def launch_desktop_client() -> int:
             for name, btn in self.task_row_buttons.items():
                 is_sel = name == key
                 on_flag = bool(toggles.get(name, False))
-                prefix = "● " if on_flag else "○ "
+                prefix = "✓ " if data.done_today(name) else ("● " if on_flag else "○ ")
                 btn.setText(f"{prefix}{name}")
                 if is_sel:
                     btn.setStyleSheet(
@@ -854,13 +1059,21 @@ def launch_desktop_client() -> int:
 
         def _apply_daily_preset(self, mode: str) -> None:
             for name, cb in self.tile_checkboxes.items():
+                cb.blockSignals(True)
                 if mode == "all":
                     cb.setChecked(True)
                 elif mode == "basic":
                     cb.setChecked(name in BASIC_DAILY_KEYS)
                 else:
                     cb.setChecked(bool(DEFAULT_DAILY_TOGGLES.get(name, False)))
-            self._append_log(f"已切换日常预设模式：{mode}")
+                cb.blockSignals(False)
+                if self.controller.state.daily_toggles is not None:
+                    self.controller.state.daily_toggles[name] = cb.isChecked()
+            self.controller.save_state()
+            data.sync_toggles_to_daily_task(self.controller.state.daily_toggles or DEFAULT_DAILY_TOGGLES)
+            self._refresh_home_metrics()
+            self._refresh_task_detail_panel()
+            self.append_log(f"已切换日常预设模式：{mode}")
 
         def _build_desktop_clone_page(self) -> QWidget:
             btn_recheck = make_button("重新检查", "secondary", "sm", self._refresh_clone_checks)
@@ -870,7 +1083,6 @@ def launch_desktop_client() -> int:
                 action_widgets=[btn_recheck],
             )
 
-            # 1. 这台电脑（自动检查）
             body.addWidget(make_label("这台电脑（自动检查）", "h2"))
             check_card = make_card()
             check_col = QVBoxLayout(check_card)
@@ -900,7 +1112,6 @@ def launch_desktop_client() -> int:
             check_col.addLayout(btn_row)
             body.addWidget(check_card)
 
-            # 2. 第一次怎么用（3 步卡片，对齐 YES-BD2 CloneGuidePage）
             body.addWidget(make_label("第一次怎么用", "h2"))
             steps_row = QHBoxLayout()
             steps_row.setSpacing(12)
@@ -923,7 +1134,6 @@ def launch_desktop_client() -> int:
                 steps_row.addWidget(step_card, 1)
             body.addLayout(steps_row)
 
-            # 3. 遇到问题（点开看做法）
             body.addWidget(make_label("遇到问题（点开看做法）", "h2"))
             qa_card = make_card()
             qa_col = QVBoxLayout(qa_card)
@@ -935,7 +1145,6 @@ def launch_desktop_client() -> int:
                 )
             body.addWidget(qa_card)
 
-            # 4. 1080P 窗口校准与搬回路径
             body.addWidget(make_label("1080P 窗口校准与运行模式", "h2"))
             cfg_card = make_card()
             cfg_grid = QGridLayout(cfg_card)
@@ -954,6 +1163,9 @@ def launch_desktop_client() -> int:
 
             cfg_grid.addWidget(make_label("游戏窗口标题", "sub"), 1, 0)
             self.window_title_input = QLineEdit(self.controller.state.window_title)
+            self.window_title_input.setPlaceholderText(
+                "留空自动识别 nikke.exe（兼容国服《胜利女神：新的希望》与国际服 NIKKE）"
+            )
             cfg_grid.addWidget(self.window_title_input, 1, 1)
 
             cfg_grid.addWidget(make_label("「搬回桌面」路径", "sub"), 2, 0)
@@ -965,7 +1177,7 @@ def launch_desktop_client() -> int:
             cfg_grid.addLayout(move_row, 2, 1)
 
             self.geometry_status_label = make_label(
-                "1080P 校准：桌面分身内固定 1920×1080；主桌面窗口化推荐一键校准为 1600×900 (16:9)。",
+                "1080P 校准：桌面分身内推荐「1920×1080 无边框」(1:1 零缩放最准)；主桌面窗口化推荐 1600×900 (16:9)。",
                 "muted",
                 wrap=True,
             )
@@ -973,6 +1185,14 @@ def launch_desktop_client() -> int:
 
             win_row = QHBoxLayout()
             win_row.addWidget(make_button("检测当前游戏窗口尺寸", "secondary", "sm", self._on_check_live_window))
+            win_row.addWidget(
+                make_button(
+                    "校准为 1920×1080 无边框",
+                    "secondary",
+                    "sm",
+                    lambda: self._on_calibrate_window(1920, 1080),
+                )
+            )
             win_row.addWidget(make_button("校准为 1600×900", "secondary", "sm", lambda: self._on_calibrate_window(1600, 900)))
             win_row.addWidget(make_button("校准为 1280×720", "secondary", "sm", lambda: self._on_calibrate_window(1280, 720)))
             win_row.addStretch(1)
@@ -1088,8 +1308,8 @@ def launch_desktop_client() -> int:
             col.addWidget(make_label("外观与主题", "h2"))
             row_theme = QHBoxLayout()
             row_theme.addWidget(make_label("界面风格（与 YES-BD2 同步，也可在左下角随时切换）", "sub"), 1)
-            row_theme.addWidget(make_button("淡紫", "secondary", "sm", lambda: self._apply_theme("light", save=True)))
-            row_theme.addWidget(make_button("深色", "secondary", "sm", lambda: self._apply_theme("dark", save=True)))
+            row_theme.addWidget(make_button("淡紫", "secondary", "sm", lambda: self.apply_theme("light", save=True)))
+            row_theme.addWidget(make_button("深色", "secondary", "sm", lambda: self.apply_theme("dark", save=True)))
             col.addLayout(row_theme)
 
             col.addWidget(make_sep())
@@ -1103,28 +1323,49 @@ def launch_desktop_client() -> int:
             body.addStretch(1)
             return scroll
 
-        def _navigate(self, key: str) -> None:
-            if key not in self.page_map:
+        def navigate(self, key: str) -> None:
+            if key not in self.pages:
                 return
-            self.pages.setCurrentIndex(self.page_map[key])
+            if self._switch_page_cb is not None:
+                self._switch_page_cb(self.pages[key])
+            elif self.stack is not None and key in self.page_map:
+                self.stack.setCurrentIndex(self.page_map[key])
+
             for k, item in self.nav_items.items():
                 item.set_selected(k == key)
             if key == "clone":
                 self._refresh_clone_checks()
             elif key == "home":
                 self._refresh_home_metrics()
+            elif key == "report":
+                self._refresh_report_page()
             elif key == "tasks":
                 self._refresh_task_detail_panel()
 
-        def _apply_theme(self, mode: str, save: bool = False) -> None:
+        def apply_theme(self, mode: str, save: bool = False) -> None:
             mode = "dark" if mode == "dark" else "light"
             theme_state["mode"] = mode
             self.controller.state.theme_mode = mode
             self.btn_theme_light.setChecked(mode == "light")
             self.btn_theme_dark.setChecked(mode == "dark")
-            app_inst = QApplication.instance()
-            if app_inst is not None:
-                app_inst.setStyleSheet(build_shell_qss(mode))
+
+            qss = build_shell_qss(mode)
+            if self._standalone:
+                app_inst = QApplication.instance()
+                if app_inst is not None:
+                    app_inst.setStyleSheet(qss)
+            else:
+                self.sidebar.setStyleSheet(qss)
+                for page in self.pages.values():
+                    page.setStyleSheet(qss)
+                try:
+                    from qfluentwidgets import Theme, setTheme, setThemeColor
+
+                    setTheme(Theme.DARK if mode == "dark" else Theme.LIGHT)
+                    setThemeColor(tk("primary"))
+                except Exception:
+                    pass
+
             for sc in self.step_circles:
                 sc.refresh_theme()
             for item in self.nav_items.values():
@@ -1134,10 +1375,34 @@ def launch_desktop_client() -> int:
             if save:
                 self.controller.save_state()
 
+        def refresh_live_state(self) -> None:
+            """每秒同步一次本地/桌面分身任务运行态、游戏连接与今日报表。"""
+            self._refresh_home_metrics()
+            self._refresh_report_page()
+
+            if clone_flow.busy_in_clone():
+                remote = clone_flow.remote_task()
+                self.footer_headline.setText("桌面分身运行中")
+                self.footer_line1.setText(
+                    f"正在执行：{remote.stage or remote.name}" if remote else "正在分身内执行"
+                )
+                self.footer_line2.setText("1920×1080 独立子会话")
+                self.stat_clone_val.setText("运行中")
+            else:
+                conn = data.game_connection_status(
+                    self.controller.state.window_title,
+                    self.controller.state.resolution,
+                )
+                self.footer_headline.setText(conn["headline"])
+                self.footer_line1.setText(conn["line1"])
+                self.footer_line2.setText(conn["line2"])
+                if conn["connected"]:
+                    self.stat_res_val.setText(conn["resolution"])
+
         def _sync_form_to_controller(self) -> None:
             st = self.controller.state
             st.run_mode = self.mode_combo.currentData()
-            st.window_title = self.window_title_input.text().strip() or "NIKKE"
+            st.window_title = self.window_title_input.text().strip()
             st.game_exe_path = self.game_exe_input.text().strip()
             st.autorun_enabled = self.cb_autorun.isChecked()
             st.autorun_in_clone = self.cb_autorun_clone.isChecked()
@@ -1151,10 +1416,10 @@ def launch_desktop_client() -> int:
                 self._setup_poll_timer.stop()
                 self.clone_note_label.setText("桌面分身「第一次设定」已完成！现在可以直接点击「在桌面分身跑」。")
                 self.clone_note_label.show()
-                self._append_log("[桌面分身] 检测到 CloneDesktop.exe 与子会话均已就绪。")
+                self.append_log("[桌面分身] 检测到 CloneDesktop.exe 与子会话均已就绪。")
                 self._refresh_clone_checks()
                 return
-            if self._setup_poll_ticks >= 80:  # 约 2 分钟
+            if self._setup_poll_ticks >= 80:
                 self._setup_poll_timer.stop()
                 self._refresh_clone_checks()
 
@@ -1185,15 +1450,18 @@ def launch_desktop_client() -> int:
                     if ok
                     else "未能关闭该项（可能取消了管理员确认）。"
                 )
-            self._navigate("clone")
+            self.navigate("clone")
             self.clone_note_label.setText(msg)
             self.clone_note_label.show()
-            self._append_log(f"[桌面分身] {action} -> {msg}")
+            self.append_log(f"[桌面分身] {action} -> {msg}")
             self._refresh_clone_checks()
 
         def _on_browse_game_exe(self) -> None:
             file_path, _ = QFileDialog.getOpenFileName(
-                self, "选择 nikke.exe 或 wegame.exe", "", "可执行文件 (*.exe);;所有文件 (*.*)"
+                self._msg_parent(),
+                "选择 nikke.exe 或 wegame.exe",
+                "",
+                "可执行文件 (*.exe);;所有文件 (*.*)",
             )
             if file_path:
                 self.game_exe_input.setText(file_path)
@@ -1201,37 +1469,102 @@ def launch_desktop_client() -> int:
         def _on_save_config(self) -> None:
             self._sync_form_to_controller()
             saved = self.controller.save_state()
-            self._append_log(f"已保存配置至 {saved}")
-            QMessageBox.information(self, "配置已保存", f"已写入 {saved.name}，启动 ok-script 时将自动生效。")
+            data.sync_toggles_to_daily_task(self.controller.state.daily_toggles or DEFAULT_DAILY_TOGGLES)
+            self.append_log(f"已保存配置至 {saved}")
+            QMessageBox.information(
+                self._msg_parent(),
+                "配置已保存",
+                f"已写入 {saved.name}，当前引擎与下次启动均已同步。",
+            )
 
-        def _on_launch_direct_ok(self, debug: bool = False) -> None:
+        def _on_start_daily(self, run_mode: str = "all", debug: bool = False) -> None:
+            autorun.cancel_autorun()
             self._sync_form_to_controller()
+            if data.executor() is not None:
+                if self.controller.state.run_mode == "desktop_clone":
+                    self.controller.state.run_mode = "background_post_message"
+                self.controller.save_state()
+                ok, msg = actions.start(
+                    data.daily_task(),
+                    run_mode=run_mode,
+                    toggles=dict(self.controller.state.daily_toggles or DEFAULT_DAILY_TOGGLES),
+                )
+                self.append_log(f"[引擎] {msg}")
+                if not ok:
+                    QMessageBox.warning(self._msg_parent(), "无法启动任务", msg)
+                else:
+                    self.refresh_live_state()
+                    self.navigate("home")
+                return
+
             if self.controller.state.run_mode == "desktop_clone":
                 self.controller.state.run_mode = "background_post_message"
             self.controller.save_state()
             argv = self.controller.build_ok_launch_argv(debug=debug)
-            self._append_log(f"主桌面启动自动化引擎: {' '.join(argv)}")
+            self.append_log(f"独立预览模式启动自动化引擎: {' '.join(argv)}")
             try:
                 subprocess.Popen(argv, cwd=str(PROJECT_ROOT))
             except Exception as exc:
-                self._append_log(f"启动失败: {exc}")
-                QMessageBox.warning(self, "启动失败", str(exc))
+                self.append_log(f"启动失败: {exc}")
+                QMessageBox.warning(self._msg_parent(), "启动失败", str(exc))
+
+        def _on_run_selected_single_task(self) -> None:
+            autorun.cancel_autorun()
+            self._sync_form_to_controller()
+            self.controller.save_state()
+            key = self.selected_task_key
+            if data.executor() is None:
+                QMessageBox.information(
+                    self._msg_parent(),
+                    "需要 ok-script 运行时",
+                    "当前处于独立预览模式，请通过 main.py 或 YES-NK.exe 单进程启动以直接运行单项任务。",
+                )
+                return
+            task = data.task_by_name(key)
+            if task is None:
+                QMessageBox.warning(self._msg_parent(), "未找到任务", f"引擎中未找到任务「{key}」。")
+                return
+            ok, msg = actions.start(task)
+            self.append_log(f"[单项任务] {msg}")
+            if not ok:
+                QMessageBox.warning(self._msg_parent(), "无法启动任务", msg)
+            else:
+                self.refresh_live_state()
+                self.navigate("home")
+
+        def _on_toggle_pause(self) -> None:
+            ok, msg = actions.toggle_pause()
+            self.append_log(f"[控制] {msg}")
+            if ok:
+                self.refresh_live_state()
+
+        def _on_stop_task(self) -> None:
+            ok, msg = actions.stop()
+            self.append_log(f"[控制] {msg}")
+            if ok:
+                self.refresh_live_state()
 
         def _on_run_in_clone(self, launch_tool: bool = True, debug: bool = False) -> None:
+            autorun.cancel_autorun()
             self._sync_form_to_controller()
             outcome = self.controller.launch_in_clone_desktop(
-                launch_tool=launch_tool, debug=debug
+                launch_tool=launch_tool,
+                debug=debug,
+                task_name=data.DAILY_TASK_NAME,
+                run_mode="all",
             )
-            self._append_log(f"[桌面分身] ({outcome.status}) {outcome.message}")
+            self.append_log(f"[桌面分身] ({outcome.status}) {outcome.message}")
 
             if outcome.ok:
                 self.clone_note_label.setText(outcome.message)
                 self.clone_note_label.show()
+                self.refresh_live_state()
                 return
 
+            parent = self._msg_parent()
             if outcome.status == "need_setup":
                 reply = QMessageBox.question(
-                    self,
+                    parent,
                     "需要完成第一次设定",
                     outcome.message + "\n\n是否现在执行「第一次设定」？（会弹出一次管理员确认）",
                 )
@@ -1241,7 +1574,7 @@ def launch_desktop_client() -> int:
 
             if outcome.status == "service_disabled":
                 reply = QMessageBox.question(
-                    self,
+                    parent,
                     "远程桌面服务被禁用",
                     outcome.message + "\n\n是否让 YES-NK 帮你恢复为可用状态？",
                 )
@@ -1251,7 +1584,7 @@ def launch_desktop_client() -> int:
 
             if outcome.status == "hello_only":
                 reply = QMessageBox.question(
-                    self,
+                    parent,
                     "需要关闭仅限 Windows Hello 登录",
                     outcome.message + "\n\n是否让 YES-NK 一键帮我关掉？（人脸和 PIN 不会关闭）",
                 )
@@ -1259,19 +1592,20 @@ def launch_desktop_client() -> int:
                     self._on_clone_fix_action("帮我关掉")
                 return
 
-            QMessageBox.warning(self, "桌面分身提示", outcome.message)
-            self._navigate("clone")
+            QMessageBox.warning(parent, "桌面分身提示", outcome.message)
+            self.navigate("clone")
 
         def _on_end_clone(self) -> None:
             ok = self.controller.end_clone_desktop()
             msg = "已关闭桌面分身窗口并注销子会话。" if ok else "当前没有运行中的桌面分身或注销超时。"
             self.clone_note_label.setText(msg)
             self.clone_note_label.show()
-            self._append_log(f"[桌面分身] {msg}")
+            self.append_log(f"[桌面分身] {msg}")
+            self.refresh_live_state()
 
         def _on_undo_clone_setup(self) -> None:
             reply = QMessageBox.question(
-                self,
+                self._msg_parent(),
                 "还原桌面分身",
                 "将关闭桌面分身功能、恢复系统注册表默认值并删除 CloneDesktop.exe。\n确定要还原吗？",
             )
@@ -1285,18 +1619,18 @@ def launch_desktop_client() -> int:
             )
             self.clone_note_label.setText(msg)
             self.clone_note_label.show()
-            self._append_log(f"[桌面分身] {msg}")
+            self.append_log(f"[桌面分身] {msg}")
 
         def _on_open_clone_folder(self) -> None:
             if not self.controller.open_clone_folder():
-                QMessageBox.information(self, "分身文件夹", f"路径：{clone.DATA_DIR}")
+                QMessageBox.information(self._msg_parent(), "分身文件夹", f"路径：{clone.DATA_DIR}")
 
         def _on_load_viewer_log(self) -> None:
             tail = clone.read_log_tail(clone.VIEWER_LOG, max_chars=3000)
             if not tail:
-                self._append_log(f"暂无分身日志（{clone.VIEWER_LOG}）。")
+                self.append_log(f"暂无分身日志（{clone.VIEWER_LOG}）。")
             else:
-                self._append_log(f"--- viewer.log ({clone.VIEWER_LOG}) ---\n{tail}")
+                self.append_log(f"--- viewer.log ({clone.VIEWER_LOG}) ---\n{tail}")
 
         def _on_check_live_window(self) -> None:
             self._sync_form_to_controller()
@@ -1305,7 +1639,7 @@ def launch_desktop_client() -> int:
             self.geometry_status_label.setText(text)
             if report.client_width > 0:
                 self.stat_res_val.setText(f"{report.client_width}×{report.client_height}")
-            self._append_log(text)
+            self.append_log(text)
 
         def _on_calibrate_window(self, w: int, h: int) -> None:
             self._sync_form_to_controller()
@@ -1315,30 +1649,30 @@ def launch_desktop_client() -> int:
                 msg = f"已将游戏窗口校准为 {w}×{h} ({rep.status})"
                 self.geometry_status_label.setText(msg)
                 self.stat_res_val.setText(f"{w}×{h}")
-                self._append_log(msg)
+                self.append_log(msg)
             else:
                 msg = "未找到正在运行的国服 NIKKE 窗口，请先启动游戏后再点击校准。"
                 self.geometry_status_label.setText(msg)
-                self._append_log(msg)
+                self.append_log(msg)
 
         def _on_browse_maa_dir(self) -> None:
-            folder = QFileDialog.getExistingDirectory(self, "选择 MaaNikke 图像素材目录")
+            folder = QFileDialog.getExistingDirectory(self._msg_parent(), "选择 MaaNikke 图像素材目录")
             if folder:
                 self.maa_dir_input.setText(folder)
 
         def _on_browse_maa_pipeline_dir(self) -> None:
-            folder = QFileDialog.getExistingDirectory(self, "选择 MaaNikke Pipeline JSON 目录")
+            folder = QFileDialog.getExistingDirectory(self._msg_parent(), "选择 MaaNikke Pipeline JSON 目录")
             if folder:
                 self.maa_pipeline_input.setText(folder)
 
         def _on_convert_maa(self) -> None:
             raw = self.maa_dir_input.text().strip()
             if not raw:
-                QMessageBox.warning(self, "提示", "请先选择 MaaNikke 图像目录。")
+                QMessageBox.warning(self._msg_parent(), "提示", "请先选择 MaaNikke 图像目录。")
                 return
             maa_path = Path(raw)
             if not maa_path.exists():
-                QMessageBox.warning(self, "目录不存在", f"未找到目录：{maa_path}")
+                QMessageBox.warning(self._msg_parent(), "目录不存在", f"未找到目录：{maa_path}")
                 return
             report = self.controller.import_maa_assets(maa_path)
             summary = (
@@ -1346,16 +1680,16 @@ def launch_desktop_client() -> int:
                 f"剩余 {len(report.missing_features)} 项纯文字按钮将自动使用 ROI OCR 兜底。"
             )
             self.maa_result_label.setText(summary)
-            self._append_log(summary)
+            self.append_log(summary)
 
         def _on_analyze_maa_pipelines(self) -> None:
             raw = self.maa_pipeline_input.text().strip()
             if not raw:
-                QMessageBox.warning(self, "提示", "请先选择 MaaNikke Pipeline 目录。")
+                QMessageBox.warning(self._msg_parent(), "提示", "请先选择 MaaNikke Pipeline 目录。")
                 return
             p_path = Path(raw)
             if not p_path.exists():
-                QMessageBox.warning(self, "目录不存在", f"未找到目录：{p_path}")
+                QMessageBox.warning(self._msg_parent(), "目录不存在", f"未找到目录：{p_path}")
                 return
             report = self.controller.analyze_maa_pipelines(p_path)
             summary = (
@@ -1364,9 +1698,42 @@ def launch_desktop_client() -> int:
                 f"已映射到 {len(report.mapped_tasks)} 个 YES-NK 原生状态机任务。"
             )
             self.maa_result_label.setText(summary)
-            self._append_log(summary)
+            self.append_log(summary)
 
-    app = QApplication(sys.argv)
-    win = YesNkDesktopWindow()
+    return YesNkShellHost()
+
+
+def launch_desktop_client() -> int:
+    """独立预览窗口入口（当未安装 ok-script 或传入 --standalone-ui 时使用）。"""
+    enable_per_monitor_dpi_awareness()
+
+    try:
+        from PySide6.QtGui import QIcon
+        from PySide6.QtWidgets import QApplication, QMainWindow
+    except ImportError:
+        print(
+            "[YES-NK] 未检测到 PySide6，请先在 Windows 下安装依赖：\n"
+            "  pip install -r requirements.txt\n"
+            "  python desktop_launcher.py"
+        )
+        return 1
+
+    app = QApplication.instance() or QApplication(sys.argv)
+    win = QMainWindow()
+    win.setWindowTitle(f"YES-NK v{__version__} — 胜利女神：新的希望")
+    win.resize(1120, 740)
+    win.setMinimumSize(940, 640)
+
+    icon_path = RESOURCE_ROOT / "assets" / "icon.png"
+    if icon_path.exists():
+        win.setWindowIcon(QIcon(str(icon_path)))
+
+    host = create_shell_host(parent_window=win, standalone=True)
+    win.setCentralWidget(host.root_widget)
+    host.navigate("home")
+
+    if not clone.in_clone() and host.controller.state.autorun_in_clone:
+        autorun.schedule_autorun(host, host.controller, on_log=host.append_log)
+
     win.show()
     return app.exec()

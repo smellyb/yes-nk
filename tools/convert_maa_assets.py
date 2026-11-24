@@ -30,6 +30,19 @@ DEFAULT_OUTPUT_IMAGES = PROJECT_ROOT / "assets" / "images"
 CANVAS_WIDTH = 1280
 CANVAS_HEIGHT = 720
 
+CALIBRATED_CN_FEATURES: frozenset[str] = frozenset(
+    {
+        "lobby_mail_icon",
+        "lobby_cash_shop_icon",
+        "lobby_ark_icon",
+        "lobby_friend_icon",
+        "lobby_union_icon",
+        "lobby_nikke_nav",
+        "outpost_bulletin_icon",
+        "lobby_outpost_defense_btn",
+    }
+)
+
 
 MAA_PIPELINE_TO_YES_NK: list[tuple[tuple[str, ...], str, str]] = [
     (("startgame", "startup", "start_game", "loginrewards", "login", "launch", "启动", "登录"), "yes_nk.tasks.AutoLoginTask", "AutoLoginTask"),
@@ -351,6 +364,7 @@ def convert_maa_directory_to_coco(
     output_json_path: Path = DEFAULT_OUTPUT_JSON,
     output_images_dir: Path = DEFAULT_OUTPUT_IMAGES,
     maa_pipeline_dir: Path | None = None,
+    preserve_calibrated: bool = True,
 ) -> ConversionReport:
     """将 MaaNikke 模板目录批量转换为 ok-script 原生 1280×720 基准 COCO result.json。"""
     manifest: dict[str, Any] = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -365,6 +379,31 @@ def convert_maa_directory_to_coco(
             maa_pipeline_dir = sibling_pipeline
 
     pipeline_rois = extract_maa_pipeline_rois(maa_pipeline_dir)
+
+    existing_img_by_id: dict[int, dict[str, Any]] = {}
+    existing_ann_by_name: dict[str, dict[str, Any]] = {}
+    if preserve_calibrated and output_json_path.exists():
+        try:
+            existing_coco = json.loads(output_json_path.read_text(encoding="utf-8"))
+            existing_img_by_id = {
+                int(img["id"]): img
+                for img in existing_coco.get("images", [])
+                if isinstance(img, dict) and "id" in img
+            }
+            cat_id_to_name = {
+                int(cat["id"]): str(cat["name"])
+                for cat in existing_coco.get("categories", [])
+                if isinstance(cat, dict) and "id" in cat and "name" in cat
+            }
+            for ann in existing_coco.get("annotations", []):
+                if not isinstance(ann, dict):
+                    continue
+                cname = cat_id_to_name.get(int(ann.get("category_id", -1)))
+                if cname:
+                    existing_ann_by_name[cname] = ann
+        except Exception:
+            existing_img_by_id = {}
+            existing_ann_by_name = {}
 
     output_images_dir.mkdir(parents=True, exist_ok=True)
     output_json_path.parent.mkdir(parents=True, exist_ok=True)
@@ -388,6 +427,32 @@ def convert_maa_directory_to_coco(
     for idx, feat in enumerate(features, start=1):
         feat_name = str(feat["name"])
         coco_categories.append({"id": idx, "name": feat_name})
+        dest_name = f"{feat_name}.png"
+        dest_path = output_images_dir / dest_name
+
+        is_calibrated = bool(feat.get("calibrated")) or (feat_name in CALIBRATED_CN_FEATURES)
+        if (
+            preserve_calibrated
+            and is_calibrated
+            and dest_path.exists()
+            and feat_name in existing_ann_by_name
+        ):
+            prev_ann = existing_ann_by_name[feat_name]
+            prev_img = existing_img_by_id.get(int(prev_ann.get("image_id", -1)))
+            if prev_img is not None:
+                img_entry = dict(prev_img)
+                img_entry["id"] = image_id
+                ann_entry = dict(prev_ann)
+                ann_entry["id"] = annotation_id
+                ann_entry["image_id"] = image_id
+                ann_entry["category_id"] = idx
+                coco_images.append(img_entry)
+                coco_annotations.append(ann_entry)
+                matched.append(feat_name)
+                image_id += 1
+                annotation_id += 1
+                continue
+
         candidates = [str(c) for c in feat.get("maa_candidates", [])]
 
         src_img = _find_best_maa_image(maa_image_dir, maa_images, candidates)
@@ -399,19 +464,22 @@ def convert_maa_directory_to_coco(
         tpl_w, tpl_h = read_png_dimensions(src_img)
 
         # 确定模板在 1280×720 基准画布中的坐标（优先采用 MaaNikke 实测 ROI 中心）
-        if rel_key in pipeline_rois:
+        if rel_key in pipeline_rois and not feat.get("prefer_manifest_roi"):
             rx, ry, rw, rh = pipeline_rois[rel_key]
-            place_x = rx + max(0, (rw - tpl_w) // 2)
-            place_y = ry + max(0, (rh - tpl_h) // 2)
+            cx = rx + rw // 2
+            cy = ry + rh // 2
+            place_x = rx + (rw - tpl_w) // 2 if rw >= tpl_w else cx - tpl_w // 2
+            place_y = ry + (rh - tpl_h) // 2 if rh >= tpl_h else cy - tpl_h // 2
         else:
             x1, y1, x2, y2 = feat.get("roi_norm", [0.4, 0.4, 0.6, 0.6])
             cx = int(round(((x1 + x2) / 2) * canvas_w))
             cy = int(round(((y1 + y2) / 2) * canvas_h))
-            place_x = max(0, cx - tpl_w // 2)
-            place_y = max(0, cy - tpl_h // 2)
+            place_x = cx - tpl_w // 2
+            place_y = cy - tpl_h // 2
 
-        dest_name = f"{feat_name}.png"
-        dest_path = output_images_dir / dest_name
+        place_x = max(0, min(place_x, max(0, canvas_w - tpl_w)))
+        place_y = max(0, min(place_y, max(0, canvas_h - tpl_h)))
+
         bx, by, bw, bh = compose_template_on_canvas(
             src_png=src_img,
             dest_png=dest_path,

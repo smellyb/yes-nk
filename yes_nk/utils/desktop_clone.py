@@ -92,6 +92,7 @@ END_REQUEST_WAIT_SECONDS = 10.0
 open_failure: dict[str, str] = {"why": ""}
 # 最近一次 run_setup() 失败原因："" | "unsupported" | "missing_script" | "launch_error"
 setup_failure: dict[str, str] = {"why": "", "detail": ""}
+_forced_in_clone: Optional[bool] = None
 
 OK, WARN, BAD = "ok", "warn", "bad"
 
@@ -591,13 +592,26 @@ def _viewer_in_other_session(own: int) -> bool:
 
 
 @functools.lru_cache(maxsize=1)
-def in_clone() -> bool:
-    """判断当前 YES-NK 进程是否正运行在桌面分身子会话内部。"""
+def _detect_in_clone() -> bool:
     own = _session_of(os.getpid())
     console = _console_session()
     if own is None or console is None or own == console:
         return False
     return _viewer_in_other_session(own)
+
+
+def mark_in_clone(value: Optional[bool] = True) -> None:
+    """显式标记当前进程处于桌面分身内部（传入 None 恢复自动探测）。"""
+    global _forced_in_clone
+    _forced_in_clone = value
+    _detect_in_clone.cache_clear()
+
+
+def in_clone() -> bool:
+    """判断当前 YES-NK 进程是否正运行在桌面分身子会话内部。"""
+    if _forced_in_clone is not None:
+        return _forced_in_clone
+    return _detect_in_clone()
 
 
 def child_session_id() -> Optional[int]:
@@ -859,7 +873,7 @@ def write_startup_list() -> None:
 def build_clone_tool_command(debug: bool = False) -> tuple[str, str]:
     """返回供 CloneDesktop.exe -launch/-args 在分身内启动 YES-NK ok-script 引擎的命令。"""
     if getattr(sys, "frozen", False):
-        args = ["--ok-core", "--in-clone"]
+        args = ["--in-clone"]
         if debug:
             args.append("--debug")
         return sys.executable, subprocess.list2cmdline(args)
@@ -1001,14 +1015,13 @@ def end_from_inside(how: str = END_JUST_CLOSE, wait: float = END_REQUEST_WAIT_SE
 
 
 def write_atomic(path: Path, payload: bytes) -> None:
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
-    temp = path.with_name(path.name + ".tmp")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
     temp.write_bytes(payload)
     os.replace(temp, path)
 
 
 def request_job(task: str, run_mode: Optional[str] = None) -> None:
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
     job = {"task": task, "run_mode": run_mode, "at": time.time()}
     write_atomic(JOB_FILE, json.dumps(job, ensure_ascii=False).encode("utf-8"))
 
@@ -1024,6 +1037,38 @@ def take_job(max_age: float = 120.0) -> Optional[dict[str, Any]]:
     return job
 
 
+def clear_job() -> None:
+    try:
+        JOB_FILE.unlink()
+    except OSError:
+        pass
+
+
+def write_status(status: dict[str, Any]) -> None:
+    payload = dict(status)
+    payload.setdefault("at", time.time())
+    write_atomic(STATUS_FILE, json.dumps(payload, ensure_ascii=False).encode("utf-8"))
+
+
+def read_status(max_age: float = 5.0) -> Optional[dict[str, Any]]:
+    try:
+        status = json.loads(STATUS_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(status, dict):
+        return None
+    if time.time() - float(status.get("at", 0)) > max_age:
+        return None
+    return status
+
+
+def clear_status() -> None:
+    try:
+        STATUS_FILE.unlink()
+    except OSError:
+        pass
+
+
 def send_control(command: str) -> None:
     write_atomic(CONTROL_FILE, command.encode("utf-8"))
 
@@ -1035,6 +1080,13 @@ def take_control() -> Optional[str]:
         return cmd or None
     except OSError:
         return None
+
+
+def clear_control() -> None:
+    try:
+        CONTROL_FILE.unlink()
+    except OSError:
+        pass
 
 
 def open_clone_folder() -> bool:

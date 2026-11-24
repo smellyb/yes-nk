@@ -168,8 +168,77 @@ def get_window_client_size(hwnd: int) -> Optional[tuple[int, int]]:
     return None
 
 
+def find_nikke_hwnd(window_title: str = "") -> int:
+    """按自定义标题或 nikke.exe 进程与常见国服/国际服标题查找最大可见游戏窗口句柄。"""
+    if sys.platform != "win32":
+        return 0
+    try:
+        import ctypes
+        from ctypes import wintypes
+    except Exception:
+        return 0
+
+    user32 = ctypes.windll.user32
+    custom = str(window_title or "").strip()
+    if custom and custom.casefold() not in {"nikke", "胜利女神：新的希望", "auto", "自动", "自动识别"}:
+        hwnd = int(user32.FindWindowW(None, custom))
+        if hwnd > 0:
+            size = get_window_client_size(hwnd)
+            if size and size[0] > 10 and size[1] > 10:
+                return hwnd
+
+    try:
+        import psutil
+    except ImportError:
+        psutil = None  # type: ignore[assignment]
+
+    matches: list[tuple[int, int]] = []
+    enum_proc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+    @enum_proc
+    def _cb(hwnd: int, _lparam: int) -> bool:
+        if not user32.IsWindowVisible(hwnd) or not user32.IsWindowEnabled(hwnd):
+            return True
+        size = get_window_client_size(hwnd)
+        if not size or size[0] <= 10 or size[1] <= 10:
+            return True
+
+        exe_match = False
+        if psutil is not None:
+            pid = wintypes.DWORD()
+            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+            if pid.value > 0:
+                try:
+                    exe_match = psutil.Process(pid.value).name().lower() == "nikke.exe"
+                except Exception:
+                    exe_match = False
+
+        if not exe_match:
+            length = user32.GetWindowTextLengthW(hwnd)
+            if length <= 0:
+                return True
+            buf = ctypes.create_unicode_buffer(length + 1)
+            user32.GetWindowTextW(hwnd, buf, length + 1)
+            title = buf.value.strip()
+            if title not in {"胜利女神：新的希望", "NIKKE"}:
+                return True
+
+        matches.append((size[0] * size[1], int(hwnd)))
+        return True
+
+    user32.EnumWindows(_cb, 0)
+    if not matches:
+        for fallback_title in ("胜利女神：新的希望", "NIKKE"):
+            hwnd = int(user32.FindWindowW(None, fallback_title))
+            if hwnd > 0:
+                return hwnd
+        return 0
+    matches.sort(reverse=True)
+    return matches[0][1]
+
+
 def resize_client_to_16_9(hwnd: int, target_width: int = 1600, target_height: int = 900) -> bool:
-    """将带边框的游戏窗口校准为精确的 16:9 客户区尺寸（默认 1600x900，适配 1080P 主桌面）。"""
+    """将游戏窗口校准为精确 16:9 客户区（1920x1080 自动去边框铺满，1600x900/1280x720 居中窗口化）。"""
     if sys.platform != "win32" or hwnd <= 0:
         return False
     try:
@@ -177,6 +246,56 @@ def resize_client_to_16_9(hwnd: int, target_width: int = 1600, target_height: in
         from ctypes import wintypes
 
         user32 = ctypes.windll.user32
+        gwl_style = -16
+        ws_popup = 0x80000000
+        ws_caption = 0x00C00000
+        ws_thickframe = 0x00040000
+        ws_maximize = 0x01000000
+        ws_minimize = 0x20000000
+        swp_nozorder = 0x0004
+        swp_noactivate = 0x0010
+        swp_framechanged = 0x0020
+        swp_showwindow = 0x0040
+
+        if target_width >= BASE_WIDTH and target_height >= BASE_HEIGHT:
+            style = int(user32.GetWindowLongW(hwnd, gwl_style))
+            borderless = (style | ws_popup) & ~(ws_caption | ws_thickframe | ws_maximize | ws_minimize)
+            user32.SetWindowLongW(hwnd, gwl_style, ctypes.c_long(borderless).value)
+            left, top = 0, 0
+            class _MONITORINFO(ctypes.Structure):
+                _fields_ = [
+                    ("cbSize", wintypes.DWORD),
+                    ("rcMonitor", wintypes.RECT),
+                    ("rcWork", wintypes.RECT),
+                    ("dwFlags", wintypes.DWORD),
+                ]
+            mon = user32.MonitorFromWindow(hwnd, 2)
+            mi = _MONITORINFO()
+            mi.cbSize = ctypes.sizeof(_MONITORINFO)
+            if mon and user32.GetMonitorInfoW(mon, ctypes.byref(mi)):
+                left = int(mi.rcMonitor.left)
+                top = int(mi.rcMonitor.top)
+            return bool(
+                user32.SetWindowPos(
+                    hwnd,
+                    0,
+                    left,
+                    top,
+                    target_width,
+                    target_height,
+                    swp_nozorder | swp_noactivate | swp_framechanged | swp_showwindow,
+                )
+            )
+
+        style = int(user32.GetWindowLongW(hwnd, gwl_style))
+        windowed = ((style | ws_caption) & ~(ws_popup | ws_maximize | ws_minimize))
+        if windowed != style:
+            user32.SetWindowLongW(hwnd, gwl_style, ctypes.c_long(windowed).value)
+            user32.SetWindowPos(
+                hwnd, 0, 0, 0, 0, 0,
+                0x0001 | 0x0002 | swp_nozorder | swp_noactivate | swp_framechanged,
+            )
+
         win_rect = wintypes.RECT()
         cli_rect = wintypes.RECT()
         if not user32.GetWindowRect(hwnd, ctypes.byref(win_rect)):
@@ -190,6 +309,6 @@ def resize_client_to_16_9(hwnd: int, target_width: int = 1600, target_height: in
         new_h = target_height + max(0, border_h)
 
         # SWP_NOMOVE (0x0002) | SWP_NOZORDER (0x0004)
-        return bool(user32.SetWindowPos(hwnd, 0, 0, 0, new_w, new_h, 0x0002 | 0x0004))
+        return bool(user32.SetWindowPos(hwnd, 0, 0, 0, new_w, new_h, 0x0002 | swp_nozorder | swp_framechanged))
     except Exception:
         return False
