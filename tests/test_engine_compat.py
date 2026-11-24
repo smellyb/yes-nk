@@ -211,6 +211,103 @@ class EngineCompatTests(unittest.TestCase):
         t.join(timeout=1.0)
         self.assertTrue(inter.wait_until_idle(timeout=0.5))
 
+    def test_nikke_interaction_seize_esc_transient_foreground_and_restore(self) -> None:
+        from yes_nk.interaction.NikkeInteraction import VK_ESCAPE
+
+        hw = _DummyHwndWindow()
+        inter = NikkeInteraction(capture=_DummyCapture(), hwnd_window=hw)
+
+        # 1. 后台游戏窗：强拉游戏到前台 -> SendInput ESC -> 切回原前台窗口（非最小化窗口绝不 SW_RESTORE）
+        state = {"fg": 999, "iconic": {101: False, 999: False}}
+        calls: list[tuple[str, Any]] = []
+
+        class _FakeUser32:
+            def IsWindow(self, hwnd: int) -> int:
+                return 1 if hwnd in (101, 999) else 0
+
+            def GetForegroundWindow(self) -> int:
+                return state["fg"]
+
+            def GetWindowThreadProcessId(self, hwnd: int, _pid: Any) -> int:
+                return 2000 + int(hwnd)
+
+            def AttachThreadInput(self, cur: int, tid: int, attach: bool) -> int:
+                calls.append(("attach", (cur, tid, bool(attach))))
+                return 1
+
+            def IsIconic(self, hwnd: int) -> int:
+                return 1 if state["iconic"].get(int(hwnd), False) else 0
+
+            def ShowWindow(self, hwnd: int, cmd: int) -> int:
+                calls.append(("show", (int(hwnd), int(cmd))))
+                return 1
+
+            def BringWindowToTop(self, hwnd: int) -> int:
+                calls.append(("top", int(hwnd)))
+                return 1
+
+            def SetForegroundWindow(self, hwnd: int) -> int:
+                calls.append(("fg", int(hwnd)))
+                state["fg"] = int(hwnd)
+                return 1
+
+            def SetFocus(self, hwnd: int) -> int:
+                calls.append(("focus", int(hwnd)))
+                return 1
+
+        class _FakeKernel32:
+            def GetCurrentThreadId(self) -> int:
+                return 1000
+
+        inter.user32 = _FakeUser32()
+        inter.kernel32 = _FakeKernel32()
+        sent_keys: list[tuple[int, float]] = []
+
+        def fake_send_kbd(vk: int, down_time: float = 0.05) -> bool:
+            # 发键瞬间前台必须是游戏窗口 101
+            self.assertEqual(state["fg"], 101)
+            sent_keys.append((vk, down_time))
+            return True
+
+        with (
+            mock.patch.object(inter, "_send_keyboard_input", side_effect=fake_send_kbd),
+            mock.patch("yes_nk.interaction.NikkeInteraction.time.sleep"),
+        ):
+            inter.send_key("ESC")
+
+        self.assertEqual(len(sent_keys), 1)
+        self.assertEqual(sent_keys[0][0], VK_ESCAPE)
+        self.assertEqual(state["fg"], 999)  # 已切回原前台窗口
+        self.assertNotIn(("show", (999, 9)), calls)  # 最大化/正常原窗口不调用 SW_RESTORE
+        self.assertEqual([c for c in calls if c[0] == "fg"], [("fg", 101), ("fg", 999)])
+
+        # 2. 最小化游戏窗且 SendInput 抛异常时：先 SW_RESTORE 激活游戏，异常后 finally 仍切回原前台窗口
+        calls.clear()
+        state["fg"] = 999
+        state["iconic"][101] = True
+        with (
+            mock.patch.object(inter, "_send_keyboard_input", side_effect=RuntimeError("send boom")),
+            mock.patch("yes_nk.interaction.NikkeInteraction.time.sleep"),
+        ):
+            with self.assertRaises(RuntimeError):
+                inter.send_foreground_esc()
+
+        self.assertIn(("show", (101, 9)), calls)
+        self.assertEqual(state["fg"], 999)
+
+        # 3. 已经在前台时不重复强拉切换
+        calls.clear()
+        sent_keys.clear()
+        state["fg"] = 101
+        with (
+            mock.patch.object(inter, "_send_keyboard_input", side_effect=fake_send_kbd),
+            mock.patch("yes_nk.interaction.NikkeInteraction.time.sleep"),
+        ):
+            ok = inter.send_foreground_esc()
+        self.assertTrue(ok)
+        self.assertEqual(len(sent_keys), 1)
+        self.assertEqual([c for c in calls if c[0] == "fg"], [])
+
     def test_hdr_wgc_lut_and_rgba_to_bgra(self) -> None:
         white = 3.0  # 240 nits
         lut = hdr_wgc.srgb_lut_for_float16(white)

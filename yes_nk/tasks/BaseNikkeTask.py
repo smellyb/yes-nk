@@ -526,7 +526,7 @@ class BaseNikkeTask(_OkBaseTask):
         return []
 
     def send_foreground_esc(self) -> bool:
-        """仅当实机游戏窗口在前台且交互器支持 SendInput 时发送真实 ESC，无头/单测安全返回 False。"""
+        """在实机游戏窗口存在时走瞬时前台 Seize(SendInput) 发送真实 ESC，无头/单测安全返回 False。"""
         executor = getattr(self, "executor", None)
         if executor is None or isinstance(executor, _StandaloneExecutorStub):
             return False
@@ -540,7 +540,7 @@ class BaseNikkeTask(_OkBaseTask):
         return False
 
     def send_key(self, key: str, *args: Any, **kwargs: Any) -> Any:
-        """发送按键；国服实机 ESC 优先走前台 SendInput，无头/mock 环境保持原 send_key 行为。"""
+        """发送按键；国服实机 ESC 优先走瞬时前台 Seize(SendInput)，无头/mock 环境保持原 send_key 行为。"""
         if str(key).strip().upper() in ("ESC", "ESCAPE") and self.send_foreground_esc():
             return None
         return super().send_key(key, *args, **kwargs)

@@ -188,6 +188,7 @@ class NikkeInteraction(PostMessageInteraction):
         self._operating = False
         self._input_lock = threading.RLock()
         self.user32 = getattr(ctypes, "windll", None).user32 if sys.platform == "win32" else None
+        self.kernel32 = getattr(ctypes, "windll", None).kernel32 if sys.platform == "win32" else None
         self._activate_required = True
         hwnd_window = getattr(self, "hwnd_window", None)
         monitors = getattr(hwnd_window, "visible_monitors", None)
@@ -437,27 +438,79 @@ class NikkeInteraction(PostMessageInteraction):
             inp = INPUT(0, mi)
             SendInput(1, ctypes.pointer(inp), ctypes.sizeof(INPUT))
 
-    def _live_foreground_hwnd(self) -> int:
-        """仅在存在真实 Win32 游戏窗口且其处于前台时返回 hwnd，避免无头/后台误发全局按键。"""
+    def _live_game_hwnds(self) -> tuple[int, int, int]:
+        """返回 (target_hwnd, top_hwnd, base_hwnd)；非 Win32 实窗或无头/mock 返回 (0, 0, 0)。"""
         if sys.platform != "win32" or self.user32 is None:
-            return 0
+            return (0, 0, 0)
         hwnd_window = getattr(self, "hwnd_window", None)
         if hwnd_window is None:
-            return 0
+            return (0, 0, 0)
         top_hwnd = int(getattr(hwnd_window, "top_hwnd", 0) or 0)
         base_hwnd = int(getattr(hwnd_window, "hwnd", 0) or 0)
-        hwnd = top_hwnd or base_hwnd
-        if hwnd <= 0:
+        target_hwnd = top_hwnd or base_hwnd
+        if target_hwnd <= 0:
+            return (0, 0, 0)
+        try:
+            if not self.user32.IsWindow(target_hwnd):
+                return (0, 0, 0)
+        except Exception:
+            return (0, 0, 0)
+        return (target_hwnd, top_hwnd, base_hwnd)
+
+    def _live_foreground_hwnd(self) -> int:
+        """若存在真实 Win32 游戏窗口且当前已在前台，返回前景 hwnd，否则返回 0。"""
+        target_hwnd, top_hwnd, base_hwnd = self._live_game_hwnds()
+        if target_hwnd <= 0:
             return 0
         try:
-            if not self.user32.IsWindow(hwnd):
-                return 0
             fg = int(self.user32.GetForegroundWindow() or 0)
-            if fg != top_hwnd and fg != base_hwnd:
+            if fg <= 0 or (fg != top_hwnd and fg != base_hwnd and fg != target_hwnd):
                 return 0
         except Exception:
             return 0
         return fg
+
+    def _force_foreground(self, hwnd: int) -> bool:
+        """对齐 MaaNikke esc 的 AttachThreadInput 挂载法强拉前台（仅最小化时 SW_RESTORE）。"""
+        if sys.platform != "win32" or self.user32 is None or hwnd <= 0:
+            return False
+        try:
+            if not self.user32.IsWindow(hwnd):
+                return False
+            fg = int(self.user32.GetForegroundWindow() or 0)
+            if fg == hwnd:
+                return True
+
+            kernel32 = getattr(self, "kernel32", None)
+            cur_tid = int(kernel32.GetCurrentThreadId() or 0) if kernel32 is not None else 0
+            fg_tid = int(self.user32.GetWindowThreadProcessId(fg, None) or 0) if fg > 0 else 0
+            tgt_tid = int(self.user32.GetWindowThreadProcessId(hwnd, None) or 0)
+
+            attached_tids: list[int] = []
+            try:
+                if cur_tid > 0:
+                    for tid in (fg_tid, tgt_tid):
+                        if tid > 0 and tid != cur_tid and tid not in attached_tids:
+                            if self.user32.AttachThreadInput(cur_tid, tid, True):
+                                attached_tids.append(tid)
+
+                if self.user32.IsIconic(hwnd):
+                    # 仅最小化时才还原；最大化窗口调 SW_RESTORE 会取消最大化
+                    self.user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+                self.user32.BringWindowToTop(hwnd)
+                self.user32.SetForegroundWindow(hwnd)
+                self.user32.SetFocus(hwnd)
+            finally:
+                for tid in reversed(attached_tids):
+                    try:
+                        self.user32.AttachThreadInput(cur_tid, tid, False)
+                    except Exception:
+                        pass
+
+            now_fg = int(self.user32.GetForegroundWindow() or 0)
+            return now_fg == hwnd
+        except Exception:
+            return False
 
     def _send_keyboard_input(self, vk: int, down_time: float = ESC_HOLD_SECONDS) -> bool:
         """通过 Win32 SendInput 发送带硬件扫描码的真实键盘按下与抬起。"""
@@ -479,19 +532,43 @@ class NikkeInteraction(PostMessageInteraction):
             self.user32.SendInput(1, ctypes.byref(up_inp), ctypes.sizeof(_WinINPUT))
         return True
 
-    def send_foreground_key(self, vk: int, down_time: float = ESC_HOLD_SECONDS) -> bool:
-        """若目标窗口当前在前台，则发送真实 SendInput 按键（绕过国服客户端屏蔽 PostMessage ESC）。"""
+    def send_seize_key(self, vk: int, down_time: float = ESC_HOLD_SECONDS) -> bool:
+        """对齐 MaaNikke Seize 通道：瞬时拉游戏到前台 -> SendInput 真按键 -> 切回原前台窗口。"""
         with self._input_lock:
-            if not self._live_foreground_hwnd():
+            target_hwnd, top_hwnd, base_hwnd = self._live_game_hwnds()
+            if target_hwnd <= 0:
                 return False
-            return self._send_keyboard_input(int(vk), down_time=down_time)
+
+            prev_fg = int(self.user32.GetForegroundWindow() or 0)
+            game_hwnds = {h for h in (target_hwnd, top_hwnd, base_hwnd) if h > 0}
+            switched = prev_fg not in game_hwnds
+
+            if switched:
+                if not self._force_foreground(target_hwnd):
+                    now_fg = int(self.user32.GetForegroundWindow() or 0)
+                    if now_fg not in game_hwnds:
+                        return False
+                time.sleep(0.03)
+
+            try:
+                sent = self._send_keyboard_input(int(vk), down_time=down_time)
+                if switched and sent:
+                    time.sleep(0.02)
+                return bool(sent)
+            finally:
+                if switched and prev_fg > 0 and prev_fg not in game_hwnds:
+                    self._force_foreground(prev_fg)
+
+    def send_foreground_key(self, vk: int, down_time: float = ESC_HOLD_SECONDS) -> bool:
+        """向真实游戏窗口发送 SendInput 按键（支持后台瞬时抢前台发键后还原）。"""
+        return self.send_seize_key(int(vk), down_time=down_time)
 
     def send_foreground_esc(self, down_time: float = ESC_HOLD_SECONDS) -> bool:
-        """仅当游戏窗口处于前台时发送带扫描码的真实 ESC 按键。"""
-        return self.send_foreground_key(VK_ESCAPE, down_time=down_time)
+        """向真实游戏窗口发送带扫描码的真实 ESC（后台时瞬时切换前台，发完即切回原窗口）。"""
+        return self.send_seize_key(VK_ESCAPE, down_time=down_time)
 
     def send_key(self, key: str, down_time: float = 0.02, *args: Any, **kwargs: Any) -> Any:
-        """国服 NIKKE 客户端会忽略 PostMessage ESC；前台实窗时改走 SendInput 真实 ESC，否则保留父类行为。"""
+        """国服 NIKKE 会忽略 PostMessage ESC；实机环境统一走瞬时前台 Seize(SendInput) ESC，无头/mock 保留父类行为。"""
         if str(key).strip().upper() in ("ESC", "ESCAPE"):
             if self.send_foreground_esc(down_time=max(ESC_HOLD_SECONDS, float(down_time))):
                 return None
