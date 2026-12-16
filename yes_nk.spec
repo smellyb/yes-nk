@@ -74,6 +74,11 @@ try:
 except Exception:
     pass
 
+try:
+    hidden_imports += collect_submodules("yes_nk")
+except Exception:
+    pass
+
 datas = [
     (str(ROOT / "assets"), "assets"),
     (str(ROOT / "tools" / "clone_desktop"), "tools/clone_desktop"),
