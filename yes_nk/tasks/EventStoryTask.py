@@ -16,6 +16,7 @@ from typing import Any, Sequence
 
 from yes_nk.scene.NikkeScene import NikkeROI, NormalizedBox
 from yes_nk.tasks.BaseNikkeTask import BaseNikkeTask, _make_box
+from yes_nk.utils.event_stage_parser import normalize_stage_code, ocr_tiles, parse_stage_rows
 
 try:
     import numpy as np
@@ -47,6 +48,7 @@ EVENT_INTRO_SKIP_ROI: NormalizedBox = _norm_box(1178, 4, 98, 49)
 EVENT_INTRO_TOUCH_ROI: NormalizedBox = _norm_box(477, 508, 324, 208)
 EVENT_HOME_HEADER_ROI: NormalizedBox = _norm_box(0, 6, 102, 39)
 EVENT_TOP_LEFT_ROI: NormalizedBox = _norm_box(0, 0, 90, 200)
+_EVENT_3D_MAP_ROI: NormalizedBox = (0.10, 0.05, 0.94, 0.88)
 
 # Sub-flow 1: 签到 & 活动任务
 EVENT_QIANDAO_BTN_ROI: NormalizedBox = _norm_box(716, 510, 141, 129)
@@ -438,6 +440,14 @@ class EventStoryTask(BaseNikkeTask):
         for k, v in self.default_config.items():
             self.config.setdefault(k, v)
 
+    def _other_claim_all_panel_present(self) -> bool:
+        """避免将活动任务弹窗底部的“全部领取”误判成登录奖励宣传页关闭。"""
+        return self.has_ocr(
+            EVENT_MISSION_PAGE_ROI,
+            ["剩余时间", "每日任务"],
+            name="event_mission_claim_guard",
+        )
+
     def _is_event_home(self) -> bool:
         return (
             self.has_ocr(EVENT_HOME_HEADER_ROI, ["活动地区", "活动", "地区"], name="event_home_hdr")
@@ -486,8 +496,12 @@ class EventStoryTask(BaseNikkeTask):
         return False
 
     def _skip_event_intro_if_needed(self) -> None:
-        """处理进入大型活动时的开场剧情 Skip 与 TOUCH TO CONTINUE。"""
-        for _ in range(6):
+        """处理进入大型活动时的开场剧情 Skip 与 TOUCH TO CONTINUE（含 3D 活动场景加载等待）。"""
+        has_real_or_frame = self._peek_latest_frame() is not None
+        max_wait = 16.0 if has_real_or_frame else 0.0
+        deadline = self._now() + max_wait
+        clicks = 0
+        while clicks < 8:
             if self._is_event_home():
                 return
             progressed = False
@@ -498,6 +512,7 @@ class EventStoryTask(BaseNikkeTask):
                 name="event_intro_skip",
             ):
                 progressed = True
+                clicks += 1
             elif self.click_ocr(
                 ["TOUCH TO CONTINUE", "TOUCH", "CONTINUE"],
                 EVENT_INTRO_TOUCH_ROI,
@@ -505,8 +520,19 @@ class EventStoryTask(BaseNikkeTask):
                 name="event_intro_touch",
             ):
                 progressed = True
-            if not progressed:
-                break
+                clicks += 1
+            if self._is_event_home():
+                return
+            if progressed:
+                if not has_real_or_frame:
+                    continue
+                deadline = max(deadline, self._now() + 8.0)
+            if not has_real_or_frame or self._now() >= deadline:
+                if not progressed:
+                    break
+            if has_real_or_frame:
+                self._timed_sleep(0.6)
+                self.watch_frame(self.capture_frame())
 
     def _return_to_event_home(self) -> None:
         """从活动子页面（商店/关卡/任务）返回活动主界面。"""
@@ -534,6 +560,13 @@ class EventStoryTask(BaseNikkeTask):
             harmless=True,
             wait_after=0.5,
             name="event_qiandao_entry",
+        ) or self.confirm_click_ocr(
+            "进入活动签到印章(3D活动场)",
+            ["签到印章", "签到印"],
+            _EVENT_3D_MAP_ROI,
+            harmless=True,
+            wait_after=0.5,
+            name="event_qiandao_entry_3d",
         ):
             for _ in range(3):
                 if not self.confirm_click_ocr(
@@ -757,6 +790,40 @@ class EventStoryTask(BaseNikkeTask):
                 self._wait_step(0.6)
                 self.log_info(f"stagematch 命中并选中活动关卡 {matched_code}")
                 return True
+
+            parsed_rows = parse_stage_rows(stage_ocr_hits)
+            if len(parsed_rows) < 2:
+                frame = self._peek_latest_frame()
+                shape = getattr(frame, "shape", None)
+                if (
+                    frame is not None
+                    and shape is not None
+                    and len(shape) >= 2
+                    and int(shape[0]) >= 200
+                    and int(shape[1]) >= 300
+                    and float(frame.std()) >= 5.0
+                ):
+                    tile_hits = ocr_tiles(
+                        frame,
+                        EVENT_STAGE_LIST_ROI,
+                        lambda tile: self.ocr(
+                            frame=tile,
+                            threshold=float(self.config.get("OCR 匹配阈值", 0.78)),
+                        )
+                        or [],
+                    )
+                    if tile_hits:
+                        parsed_rows = parse_stage_rows(tile_hits)
+            if parsed_rows:
+                parsed_map = {code: hit for code, hit in parsed_rows}
+                for cand in priority_stages:
+                    norm_code = normalize_stage_code(cand)
+                    if norm_code and norm_code in parsed_map:
+                        self.notify_pressed()
+                        self.click_box(parsed_map[norm_code])
+                        self._wait_step(0.6)
+                        self.log_info(f"序列共识解析选中活动关卡 {norm_code}")
+                        return True
 
             tmpl_order = (
                 into_templates + replace_templates
@@ -1000,13 +1067,23 @@ class EventStoryTask(BaseNikkeTask):
         if not self.config.get("兑换活动商店道具", True):
             return
 
-        if not self.confirm_click_ocr(
-            "打开活动商店",
-            ["商店"],
-            EVENT_SHOP_ENTRY_ROI,
-            harmless=True,
-            wait_after=0.7,
-            name="event_open_shop",
+        if not (
+            self.confirm_click_ocr(
+                "打开活动商店",
+                ["商店"],
+                EVENT_SHOP_ENTRY_ROI,
+                harmless=True,
+                wait_after=0.7,
+                name="event_open_shop",
+            )
+            or self.confirm_click_ocr(
+                "打开活动商店(3D活动场)",
+                ["商店"],
+                _EVENT_3D_MAP_ROI,
+                harmless=True,
+                wait_after=0.7,
+                name="event_open_shop_3d",
+            )
         ):
             return
 
@@ -1095,13 +1172,23 @@ class EventStoryTask(BaseNikkeTask):
         if not self.config.get("挑战活动CHALLENGE关卡", True):
             return
 
-        if not self.confirm_click_ocr(
-            "进入活动挑战关卡页",
-            ["挑战"],
-            EVENT_CHALLENGE_ENTRY_ROI,
-            harmless=True,
-            wait_after=0.6,
-            name="event_open_challenge",
+        if not (
+            self.confirm_click_ocr(
+                "进入活动挑战关卡页",
+                ["挑战"],
+                EVENT_CHALLENGE_ENTRY_ROI,
+                harmless=True,
+                wait_after=0.6,
+                name="event_open_challenge",
+            )
+            or self.confirm_click_ocr(
+                "进入活动挑战关卡页(3D活动场)",
+                ["挑战"],
+                _EVENT_3D_MAP_ROI,
+                harmless=True,
+                wait_after=0.6,
+                name="event_open_challenge_3d",
+            )
         ):
             return
 
@@ -1146,6 +1233,7 @@ class EventStoryTask(BaseNikkeTask):
         self._return_to_event_home()
 
     def run(self) -> bool:
+        self._done_already_note = ""
         self.log_info("开始执行：大型活动刷取与签到")
         if not self.ensure_in_lobby():
             return False
@@ -1161,9 +1249,11 @@ class EventStoryTask(BaseNikkeTask):
             before_check=lambda fr: self.in_lobby(fr),
             label="进入大型活动主页",
             harmless=True,
+            timeout=40.0,
         )
         if not in_event:
             self.log_info("未在大厅检测到大型活动入口")
+            self._done_already_note = "当前未开放大型限时活动，已跳过"
             self.back_to_lobby()
             return True
 

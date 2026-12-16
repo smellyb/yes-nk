@@ -14,6 +14,8 @@ def _box(x: int, y: int, w: int, h: int) -> NormalizedBox:
 _FULL_SCREEN: NormalizedBox = (0.0, 0.0, 1.0, 1.0)
 _LIBERATION_ENTRY_ROI: NormalizedBox = _box(1, 52, 147, 68)
 _NEW_GS_CHAR_ROI: NormalizedBox = _box(366, 495, 530, 217)
+_LIBERATION_HELP_ROI: NormalizedBox = (0.35, 0.20, 0.66, 0.78)
+_LIBERATION_ELEVATOR_ROI: NormalizedBox = (0.34, 0.30, 0.66, 0.68)
 _LIBERATION_FINISH_FEATURES: tuple[str, ...] = (
     "liberation_yes_purple",
     "liberation_yes_yellow",
@@ -41,6 +43,51 @@ class LiberationTask(BaseNikkeTask):
             return True
         return any(self.find_feature_in_roi(feat) is not None for feat in _LIBERATION_FINISH_FEATURES)
 
+    def _dismiss_help_or_ride_elevator(self) -> bool:
+        """处理更生馆“关于【更生】”帮助弹窗与电梯中转屏。"""
+        if self.has_ocr(
+            _LIBERATION_HELP_ROI,
+            ["关于【更生】", "进入探索的方法", "进入探索的必要条件"],
+            name="liberation_help_check",
+        ):
+            self.log_info("检测到「关于【更生】」帮助弹窗，关闭后继续进入更生馆")
+            close_x = self._find_any_popup_close_x()
+            self.notify_pressed()
+            if close_x is not None:
+                self.click_box(close_x)
+            else:
+                self.click_relative(0.62, 0.25)
+            self._wait_step(0.6)
+            return True
+
+        if not self._is_liberation_page() and self.has_ocr(
+            _LIBERATION_ELEVATOR_ROI,
+            ["REHAB", "ARRIVING", "E.L.V.T", "更生"],
+            name="liberation_elevator_check",
+        ):
+            self.log_info("处于更生馆电梯中转界面，点击中央转盘进入探索界面")
+            self.notify_pressed()
+            self.click_relative(0.50, 0.50)
+            self._wait_step(1.2)
+            return True
+
+        return False
+
+    def _liberation_or_transition_visible(self, _fr=None) -> bool:
+        return (
+            self._is_liberation_page(_fr)
+            or self.has_ocr(
+                _LIBERATION_HELP_ROI,
+                ["关于【更生】", "进入探索的方法", "进入探索的必要条件"],
+                name="liberation_help_check",
+            )
+            or self.has_ocr(
+                _LIBERATION_ELEVATOR_ROI,
+                ["REHAB", "ARRIVING", "E.L.V.T"],
+                name="liberation_elevator_check",
+            )
+        )
+
     def _enter_liberation(self) -> bool:
         in_nikke = self.enter_page(
             "nikke",
@@ -63,38 +110,51 @@ class LiberationTask(BaseNikkeTask):
             label="进入妮姬列表",
             harmless=True,
         )
+        entered = False
         if in_nikke:
-            entered = self.enter_page(
-                "liberation",
-                lambda: self.click_ocr(
-                    ["更生", "更生馆"],
-                    _LIBERATION_ENTRY_ROI,
-                    wait_after=1.2,
-                    name="intogengshengguan",
-                ),
-                target_check=self._is_liberation_page,
-                label="从妮姬页面进入更生馆",
-                harmless=True,
+            entered = bool(
+                self.enter_page(
+                    "liberation",
+                    lambda: self.click_ocr(
+                        ["更生", "更生馆"],
+                        _LIBERATION_ENTRY_ROI,
+                        wait_after=1.2,
+                        name="intogengshengguan",
+                    ),
+                    target_check=self._liberation_or_transition_visible,
+                    label="从妮姬页面进入更生馆",
+                    harmless=True,
+                )
             )
-            if entered:
-                return True
 
         # 可选兜底：若部分环境未进入妮姬界面，再尝试大厅左上角旧入口
-        return bool(
-            self.enter_page(
-                "liberation",
-                lambda: self.click_feature_or_ocr(
-                    "lobby_liberation_icon",
-                    ["更生馆", "解放"],
-                    NikkeROI.LOBBY_TOP_LEFT,
-                    wait_after=0.6,
-                ),
-                target_check=self._is_liberation_page,
-                before_check=lambda fr: self.in_lobby(fr),
-                label="从大厅左上角进入更生馆（兜底）",
-                harmless=True,
+        if not entered:
+            entered = bool(
+                self.enter_page(
+                    "liberation",
+                    lambda: self.click_feature_or_ocr(
+                        "lobby_liberation_icon",
+                        ["更生馆", "解放"],
+                        NikkeROI.LOBBY_TOP_LEFT,
+                        wait_after=0.6,
+                    ),
+                    target_check=self._liberation_or_transition_visible,
+                    before_check=lambda fr: self.in_lobby(fr),
+                    label="从大厅左上角进入更生馆（兜底）",
+                    harmless=True,
+                )
             )
-        )
+
+        if not entered:
+            return False
+
+        for _ in range(4):
+            if self._is_liberation_page():
+                return True
+            if not self._dismiss_help_or_ride_elevator():
+                break
+            self.watch_frame(self.capture_frame())
+        return self._is_liberation_page()
 
     def _click_liberation_finish(self) -> bool:
         for feat in _LIBERATION_FINISH_FEATURES:
@@ -145,12 +205,14 @@ class LiberationTask(BaseNikkeTask):
             break
 
     def run(self) -> bool:
+        self._done_already_note = ""
         self.log_info("开始执行：更生馆每日进度领取")
         if not self.ensure_in_lobby():
             return False
 
         if not self._enter_liberation():
             self.log_info("未检测到更生馆入口（可能已全部解放或未解锁）")
+            self._done_already_note = "未检测到更生馆入口（可能已全部解放或未解锁），已跳过"
             self.back_to_lobby()
             return True
 

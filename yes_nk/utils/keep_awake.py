@@ -10,6 +10,7 @@ from __future__ import annotations
 from collections.abc import Iterator
 from contextlib import contextmanager
 import ctypes
+from importlib import import_module
 import logging
 
 try:
@@ -36,10 +37,15 @@ FLAGS = {
 _held = NONE
 
 
-def level_for(running_here: bool, paused: bool, running_in_clone: bool) -> str:
+def level_for(
+    running_here: bool,
+    paused: bool,
+    running_in_clone: bool,
+    on_clone_desktop: bool = False,
+) -> str:
     """根据当前运行与暂停状态计算目标防休眠级别。"""
     if running_here and not paused:
-        return DISPLAY
+        return SYSTEM if on_clone_desktop else DISPLAY
     if running_in_clone:
         return SYSTEM
     return NONE
@@ -87,3 +93,40 @@ def released_after(active: bool) -> Iterator[None]:
     finally:
         if active:
             release_this_thread()
+
+
+def on_clone_desktop() -> bool:
+    """当前工具是否运行在桌面分身子会话内部（无法判断时保守返回 False）。"""
+    try:
+        from yes_nk.utils.desktop_clone import in_clone
+
+        return bool(in_clone())
+    except Exception as exc:
+        logger.warning(f"keep awake: could not tell whether this is the 桌面分身: {exc}")
+        return False
+
+
+def install_clone_display_cap() -> None:
+    """在桌面分身内限制 ok-script 的 prevent_sleeping 仅保持系统不休眠，不点亮玩家显示器。"""
+    for name in ("ok.util.process", "ok.task.TaskExecutor"):
+        try:
+            module = import_module(name)
+        except Exception as exc:
+            logger.info(f"keep awake: {name} not patched ({exc})")
+            continue
+        original = getattr(module, "prevent_sleeping", None)
+        if original is None or getattr(original, "_nk_clone_cap", None) is True:
+            continue
+        module.prevent_sleeping = _capped(original)
+
+
+def _capped(original):
+    def prevent_sleeping(yes: bool = True) -> None:
+        if not on_clone_desktop():
+            original(yes)
+            return
+        _set_thread_state(FLAGS[SYSTEM] if yes else FLAGS[NONE])
+
+    prevent_sleeping._nk_clone_cap = True
+    prevent_sleeping.__wrapped__ = original
+    return prevent_sleeping

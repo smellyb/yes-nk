@@ -20,6 +20,12 @@ CPU_RUNTIME_CACHE_CAPACITY = 100
 CACHE_CAPACITY_KEY = "CPU_RUNTIME_CACHE_CAPACITY"
 _PATCH_MARKER = "_ok_nk_runtime_cache_capped"
 
+ONNX_INTRA_OP_THREADS = 4
+ONNX_INTER_OP_THREADS = 1
+ONNX_ALLOW_SPINNING = "0"
+_ORT_PATCH_MARKER = "_yes_nk_ort_session_capped"
+_EXECUTOR_PATCH_MARKER = "_yes_nk_create_ocr_patched"
+
 
 def _is_cpu(device_name: object) -> bool:
     return isinstance(device_name, str) and device_name.upper().startswith("CPU")
@@ -61,3 +67,90 @@ def install_ocr_memory_cap() -> bool:
         return False
     patch_core_compile_model(openvino.Core)
     return True
+
+
+def patch_onnxruntime_inference_session(ort_module: Any) -> bool:
+    """包装 onnxruntime.InferenceSession，注入 4 线程上限与禁用自旋等待（降低 CPU 占满）。"""
+    original_cls = getattr(ort_module, "InferenceSession", None)
+    if original_cls is None:
+        return False
+    if getattr(original_cls, _ORT_PATCH_MARKER, False):
+        return True
+
+    class CappedInferenceSession:
+        _yes_nk_ort_session_capped = True
+
+        def __init__(
+            self,
+            path_or_bytes: Any,
+            sess_options: Any = None,
+            providers: Any = None,
+            *args: Any,
+            **kwargs: Any,
+        ) -> None:
+            options = sess_options
+            if options is None:
+                options_factory = getattr(ort_module, "SessionOptions", None)
+                if callable(options_factory):
+                    options = options_factory()
+            if options is not None:
+                try:
+                    if not getattr(options, "intra_op_num_threads", 0):
+                        options.intra_op_num_threads = ONNX_INTRA_OP_THREADS
+                    if not getattr(options, "inter_op_num_threads", 0):
+                        options.inter_op_num_threads = ONNX_INTER_OP_THREADS
+                    has_cfg = getattr(options, "has_session_config_entry", None)
+                    add_cfg = getattr(options, "add_session_config_entry", None)
+                    if callable(add_cfg) and not (
+                        callable(has_cfg) and has_cfg("session.intra_op.allow_spinning")
+                    ):
+                        add_cfg("session.intra_op.allow_spinning", ONNX_ALLOW_SPINNING)
+                except Exception as exc:
+                    logger.info(f"onnxruntime SessionOptions cap skipped: {exc}")
+            call_kwargs = dict(kwargs)
+            if providers is not None:
+                call_kwargs["providers"] = providers
+            if options is not None:
+                call_kwargs["sess_options"] = options
+            self._session = original_cls(path_or_bytes, *args, **call_kwargs)
+
+        def __getattr__(self, name: str) -> Any:
+            return getattr(self._session, name)
+
+    setattr(CappedInferenceSession, _ORT_PATCH_MARKER, True)
+    ort_module.InferenceSession = CappedInferenceSession
+    return True
+
+
+def install_onnxruntime_thread_cap() -> bool:
+    """为 onnxruntime 及 TaskExecutor._create_ocr_lib 安装线程与自旋上限补丁。"""
+    applied = False
+    try:
+        import onnxruntime
+
+        applied = patch_onnxruntime_inference_session(onnxruntime) or applied
+    except Exception:
+        pass
+
+    try:
+        from ok.task.TaskExecutor import TaskExecutor
+    except Exception:
+        return applied
+
+    if not getattr(TaskExecutor._create_ocr_lib, _EXECUTOR_PATCH_MARKER, False):
+        original_create_ocr_lib = TaskExecutor._create_ocr_lib
+
+        def capped_create_ocr_lib(self: Any, name: Any) -> Any:
+            try:
+                import onnxruntime
+
+                patch_onnxruntime_inference_session(onnxruntime)
+            except Exception:
+                pass
+            return original_create_ocr_lib(self, name)
+
+        setattr(capped_create_ocr_lib, _EXECUTOR_PATCH_MARKER, True)
+        TaskExecutor._create_ocr_lib = capped_create_ocr_lib  # type: ignore[method-assign]
+        applied = True
+
+    return applied

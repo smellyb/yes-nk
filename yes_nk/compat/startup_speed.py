@@ -134,10 +134,56 @@ def install_lazy_config_cards() -> None:
     setattr(ConfigCard, PATCH_MARKER, True)
 
 
+def install_qss_cache() -> None:
+    """Cache QSS resources and render separately for each palette, theme and font."""
+    import qfluentwidgets.common.style_sheet as style_sheet
+
+    if getattr(style_sheet, PATCH_MARKER, False):
+        return
+    read_file = style_sheet.getStyleSheetFromFile
+    render = style_sheet.renderQss
+    files: dict[str, str] = {}
+    rendered: dict[tuple, str] = {}
+
+    def getStyleSheetFromFile(file):
+        if not isinstance(file, str):
+            return read_file(file)
+        text = files.get(file)
+        if text is None:
+            text = read_file(file)
+            if text:
+                files[file] = text
+        return text
+
+    def renderQss(qss: str) -> str:
+        try:
+            qconfig = style_sheet.qconfig
+            color = qconfig.get(qconfig._cfg.themeColor)
+            key = (
+                qss,
+                color.rgba(),
+                bool(style_sheet.isDarkTheme()),
+                tuple(qconfig.get(qconfig.fontFamilies) or ()),
+            )
+        except Exception:
+            return render(qss)
+        text = rendered.get(key)
+        if text is None:
+            text = render(qss)
+            if len(rendered) > 2000:
+                rendered.clear()
+            rendered[key] = text
+        return text
+
+    style_sheet.getStyleSheetFromFile = getStyleSheetFromFile
+    style_sheet.renderQss = renderQss
+    setattr(style_sheet, PATCH_MARKER, True)
+
+
 def install() -> bool:
     """启用启动加速补丁（无 ok-script / PySide6 时安全返回 False）。"""
     installed = False
-    for step in (install_touch_guard_skip, install_lazy_config_cards):
+    for step in (install_qss_cache, install_touch_guard_skip, install_lazy_config_cards):
         try:
             step()
             installed = True

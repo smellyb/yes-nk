@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import re
-from time import monotonic
+import time
 from typing import Any, Iterable
 
 import numpy as np
@@ -25,6 +25,7 @@ from yes_nk.utils.wait_limits import (
     LOADING_MAX_SECONDS,
     STUCK_SECONDS,
     is_loading_dark,
+    is_loading_splash,
     scene_moved,
 )
 
@@ -62,10 +63,13 @@ def loading_words(text: object) -> str:
 
 
 def loading_percent(boxes: Iterable[Any] | None, width: int, height: int) -> str:
-    """检测右下角加载圈内的百分比进度（如 '94%'）。"""
+    """检测右下角加载圈内的百分比进度（如 '94%'），屏蔽前哨站 '000%' 等补零数值。"""
     for box in boxes or ():
         match = _PERCENT.match("".join(str(getattr(box, "name", "") or "").split()))
-        if not match or int(match.group(1)) > 100:
+        if not match:
+            continue
+        raw = match.group(1)
+        if (len(raw) >= 2 and raw.startswith("0")) or int(raw) > 100:
             continue
         try:
             cx = float(box.x) + float(box.width) / 2
@@ -73,7 +77,7 @@ def loading_percent(boxes: Iterable[Any] | None, width: int, height: int) -> str
         except (AttributeError, TypeError, ValueError):
             continue
         if cx >= width * LOADING_PERCENT_CORNER and cy >= height * LOADING_PERCENT_CORNER:
-            return f"{int(match.group(1))}%"
+            return f"{int(raw)}%"
     return ""
 
 
@@ -85,11 +89,15 @@ def ring_crop(frame: Any) -> Any:
 
 
 def ring_percent(boxes: Iterable[Any] | None) -> str:
-    """从局部加载圆环 OCR 结果中读取百分比。"""
+    """从局部加载圆环 OCR 结果中读取百分比，屏蔽 '000%'/'00%'/'031%' 等前哨站防御倍率。"""
     for box in boxes or ():
         match = _PERCENT.match("".join(str(getattr(box, "name", "") or "").split()))
-        if match and int(match.group(1)) <= 100:
-            return f"{int(match.group(1))}%"
+        if not match:
+            continue
+        raw = match.group(1)
+        if (len(raw) >= 2 and raw.startswith("0")) or int(raw) > 100:
+            continue
+        return f"{int(raw)}%"
     return ""
 
 
@@ -102,6 +110,60 @@ def loading_sign(boxes: Iterable[Any] | None, width: int, height: int) -> str:
 
 class FrozenScreen(Exception):
     """画面长时间无响应或无效点击死循环触发的异常。"""
+
+
+def monotonic() -> float:
+    """优先复用 mouse_guard.clock（扣除等玩家停手的时间），不可用时回退 time.monotonic。"""
+    try:
+        from yes_nk.utils import mouse_guard
+
+        clock_fn = getattr(mouse_guard, "clock", None)
+        if callable(clock_fn):
+            return float(clock_fn())
+    except Exception:
+        pass
+    return time.monotonic()
+
+
+class ItemTooLong(FrozenScreen):
+    """单项任务运行超出时间上限（ItemClock）。"""
+
+
+ITEM_ACTIVE_GAP_SECONDS = 30.0
+ITEM_REFIRE_SECONDS = 60.0
+
+
+class ItemClock:
+    """追踪单项任务的累计活跃运行时间，防止画面持续变化却死循环。"""
+
+    def __init__(self, limit: float, label: str = "") -> None:
+        self.limit = float(limit)
+        self.label = label
+        self.active = 0.0
+        self.seen: float | None = None
+        self.fired_at: float | None = None
+        self.off = False
+
+    @property
+    def fired(self) -> bool:
+        return self.fired_at is not None
+
+    def why(self) -> str:
+        return f"这一项跑了 {self.limit / 60:.0f} 分钟还没做完（一直在重复，没有往下走）"
+
+    def look(self, now: float | None = None) -> None:
+        if self.off or self.limit <= 0:
+            return
+        now = monotonic() if now is None else now
+        if self.seen is not None and 0 <= now - self.seen <= ITEM_ACTIVE_GAP_SECONDS:
+            self.active += now - self.seen
+        self.seen = now
+        if self.active < self.limit:
+            return
+        if self.fired_at is not None and self.active - self.fired_at < ITEM_REFIRE_SECONDS:
+            return
+        self.fired_at = self.active
+        raise ItemTooLong(self.why())
 
 
 def thumbnail(frame: Any) -> np.ndarray | None:
@@ -209,7 +271,7 @@ class FrozenWatch:
             self.still_picture, self.still_from, self.presses_while_still = picture, now, 0
         self.seen = now
 
-        loading = is_loading_dark(picture[..., None])
+        loading = is_loading_dark(picture[..., None]) or is_loading_splash(frame)
         changed_by_press = not loading and scene_moved(self.at_last_press, picture)
         if loading:
             limit = max(self.seconds, LOADING_MAX_SECONDS)

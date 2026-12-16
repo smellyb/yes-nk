@@ -10,13 +10,13 @@ import {
   reorderTasks,
   resolveInteractionBackend,
   sanitizeDesktopName,
-} from './workbenchLogic';
+} from './workbenchLogic.ts';
 import {
   INITIAL_DESKTOP_CLONE,
   INITIAL_SETTINGS,
   INITIAL_TASKS,
   INITIAL_TRIGGERS,
-} from '../data/presetData';
+} from '../data/presetData.ts';
 
 test('evaluateClientGeometry approves 1080p borderless and 1600x900 scaled windows', () => {
   const optimal = evaluateClientGeometry(1920, 1080, 100);
@@ -92,5 +92,47 @@ test('YES-BD2 shell helpers partition tasks, format clocks, and compute summary 
     [sample[2].id]: 'skipped',
   });
   assert.deepEqual(stats, { done: 2, skipped: 1, failed: 0, remaining: 1 });
+});
+
+test('INITIAL_DESKTOP_CLONE and INITIAL_SETTINGS match Python runtime defaults', () => {
+  assert.equal(INITIAL_DESKTOP_CLONE.switch_hotkey, 'Minimize / Tray');
+  assert.equal(INITIAL_DESKTOP_CLONE.auto_close_desktop_on_exit, false);
+  assert.equal(INITIAL_DESKTOP_CLONE.game_exe_path, '');
+  assert.equal(INITIAL_DESKTOP_CLONE.launch_explorer_in_clone, false);
+  assert.equal(INITIAL_DESKTOP_CLONE.tray_minimize, false);
+  assert.equal(INITIAL_SETTINGS.ocrEngine, 'onnxocr (OpenVINO)');
+});
+
+test('buildYesNkExportConfig includes full desktop_clone fields and ui block', () => {
+  const exported = buildYesNkExportConfig(
+    INITIAL_SETTINGS,
+    {
+      ...INITIAL_DESKTOP_CLONE,
+      game_exe_path: 'D:\\Games\\NIKKE\\nikke.exe',
+      launch_explorer_in_clone: true,
+      tray_minimize: true,
+      post_run_clone_action: 'move',
+    },
+    INITIAL_TASKS,
+    INITIAL_TRIGGERS,
+    {
+      theme_mode: 'dark',
+      autorun_enabled: true,
+      autorun_in_clone: false,
+      record_frames: true,
+    }
+  );
+
+  assert.equal(exported.client.ocrEngine, 'onnxocr (OpenVINO)');
+  assert.equal(exported.desktop_clone.game_exe_path, 'D:\\Games\\NIKKE\\nikke.exe');
+  assert.equal(exported.desktop_clone.launch_explorer_in_clone, true);
+  assert.equal(exported.desktop_clone.tray_minimize, true);
+  assert.equal(exported.desktop_clone.post_run_clone_action, 'move');
+  assert.deepEqual(exported.ui, {
+    theme_mode: 'dark',
+    autorun_enabled: true,
+    autorun_in_clone: false,
+    record_frames: true,
+  });
 });
 

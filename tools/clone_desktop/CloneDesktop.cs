@@ -1,19 +1,43 @@
-﻿// YES-NK 桌面分身窗口程序（与 nobell001/YES-BD2 完全一致的 Windows Child Session RDP 方案）。
-// 参考 ChildStream (MIT, 见 LICENSE-childstream.txt) 与 YES-BD2 CloneDesktop.cs 设计。
+﻿// 桌面分身 (child session) viewer for YES-NK.
 //
-// 用法（由 tools\clone_desktop\setup.ps1 使用系统自带 .NET 4.0 csc.exe 编译）：
-//   CloneDesktop.exe              打开桌面分身窗口
-//   CloneDesktop.exe -user NAME   在 Windows 登录框预填账号名称
-//   CloneDesktop.exe -move URI    关闭时提供「搬回桌面」选项：注销分身后在主桌面打开目标程序/URI
+// Opens this Windows user's child session: a second, independent desktop with
+// its own mouse and keyboard, shown here in a window (1920x1080, scaled to
+// fit). The game and the tool run inside it, so they never touch the real
+// cursor. Minimising keeps it on the taskbar like any window (Leo, 2026-10-03),
+// or, with the tool's 设置「最小化到托盘」 on (tray-minimize.txt, player
+// 2026-12-04), only in the icon at the bottom right: one click opens it. The
+// window stays minimised either way, so the session and its display keep
+// running (setup.ps1 sets RemoteDesktop_SuppressWhenMinimized). Closing
+// the window ends the clone: it signs out, which closes the game and the tool
+// inside (Leo, 2026-10-03; BetterGI does the same). It asks 直接關掉 or
+// 搬回桌面, which then opens the game on the user's own desktop.
+//
+// Sign-in: Windows' own sign-in box asks for the account password (a PIN
+// cannot sign in to the clone). Ticking its 「記住」 box keeps the password in
+// Windows Credential Manager (encrypted for this Windows user, target
+// yes-nk/clone-desktop), and later opens sign in with it (Leo chose this,
+// 2026-10-03). A saved password that stops working is deleted. Nothing is
+// written anywhere else.
+//
+// Adapted from ChildStream (https://github.com/mattxslv/childstream,
+// src/ChildStream.cs, commit d41693e), MIT License, Copyright (c) 2026
+// mattxslv. See LICENSE-childstream.txt in this folder.
+//
+// Build and one-time setup: tools/clone_desktop/setup.ps1.
+//   CloneDesktop.exe              open the clone desktop
+//   CloneDesktop.exe -user NAME   pre-fill NAME in Windows' sign-in box
+//   CloneDesktop.exe -move URI    on close, offer 搬回桌面: end the clone, then
+//                                 open URI (the game) on the user's desktop
 //   CloneDesktop.exe -launch EXE -args ARGS -cwd DIR
-//                                 登录分身后通过一次性计划任务在子会话内自动拉起 YES-NK
-//                                 结果写入 launch-result.txt
-//   CloneDesktop.exe -check       检查系统是否开启子会话（返回码 0=已开启）
-//   CloneDesktop.exe -enable      开启子会话（需管理员权限）
-//   CloneDesktop.exe -disable     关闭子会话（需管理员权限）
-// 日志路径：%LOCALAPPDATA%\yes-nk\clone-desktop\viewer.log
+//                                 after sign-in, start EXE inside the clone
+//                                 once (skipped when it already runs there);
+//                                 the result goes to launch-result.txt
+//   CloneDesktop.exe -check       exit code 0 when child sessions are enabled
+//   CloneDesktop.exe -enable      enable child sessions (needs Administrator)
+//   CloneDesktop.exe -disable     disable child sessions (needs Administrator)
+// Everything is logged to %LOCALAPPDATA%\yes-nk\clone-desktop\viewer.log.
 //
-// 仅使用 C# 5 语法，保证 Windows 自带 .NET Framework 4.0 csc.exe 零依赖编译通过。
+// C# 5 only: it is compiled by the csc.exe that ships with .NET Framework 4.
 
 using System;
 using System.Drawing;
@@ -22,6 +46,21 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Windows.Forms;
 
+// Windows' taskbar buttons (shobjidl.h): 最小化到托盘 takes the window's
+// button off while it is minimised, without hiding the window.
+[ComImport, Guid("56FDF342-FD6D-11d0-958A-006097C9A090"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface ITaskbarList
+{
+    void HrInit();
+    void AddTab(IntPtr hwnd);
+    void DeleteTab(IntPtr hwnd);
+    void ActivateTab(IntPtr hwnd);
+    void SetActiveAlt(IntPtr hwnd);
+}
+
+[ComImport, Guid("56FDF344-FD6D-11d0-958A-006097C9A090")]
+class TaskbarListClass { }
+
 [ComImport, Guid("302D8188-0052-4807-806A-362B628F9AC5"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
 interface IMsRdpExtendedSettings
 {
@@ -29,6 +68,7 @@ interface IMsRdpExtendedSettings
     void get_Property([MarshalAs(UnmanagedType.BStr)] string name, out object value);
 }
 
+// Events of the RDP control (DIID_IMsTscAxEvents), only the ones logged here.
 [ComImport, Guid("336D5562-EFA8-482E-8CB3-C5C0FC7A7DB6"), InterfaceType(ComInterfaceType.InterfaceIsIDispatch)]
 public interface IMsTscAxEvents
 {
@@ -55,7 +95,7 @@ public class RdpEvents : IMsTscAxEvents
     public void OnLogonError(int lError) { Program.Log("event: logon error " + lError); }
 }
 
-// Microsoft RDP Client Control (MsTscAx)
+// Microsoft RDP Client Control (MsTscAx).
 public class RdpBox : AxHost
 {
     public readonly RdpEvents Sink = new RdpEvents();
@@ -135,6 +175,27 @@ static class Program
     static extern bool WTSIsChildSessionsEnabled(out bool enabled);
     [DllImport("wtsapi32.dll")]
     static extern bool WTSGetChildSessionId(out uint sessionId);
+
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern bool LogonUser(string user, string domain, string password, int logonType, int provider, out IntPtr token);
+    [DllImport("kernel32.dll")]
+    static extern bool CloseHandle(IntPtr handle);
+    delegate bool EnumWindowsProc(IntPtr window, IntPtr data);
+    [DllImport("user32.dll")]
+    static extern bool EnumWindows(EnumWindowsProc callback, IntPtr data);
+    [DllImport("user32.dll")]
+    static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);
+    [DllImport("user32.dll")]
+    static extern bool EnumChildWindows(IntPtr parent, EnumWindowsProc callback, IntPtr data);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    static extern int GetClassName(IntPtr window, StringBuilder name, int size);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    static extern int GetWindowText(IntPtr window, StringBuilder text, int size);
+    [DllImport("user32.dll")]
+    static extern bool IsWindowVisible(IntPtr window);
+    [DllImport("user32.dll")]
+    static extern bool PostMessage(IntPtr window, uint message, IntPtr wParam, IntPtr lParam);
+
     [DllImport("user32.dll")]
     static extern bool SetProcessDpiAwarenessContext(IntPtr value);
     [DllImport("user32.dll")]
@@ -152,14 +213,25 @@ static class Program
     }
 
     const string Title = "YES-NK 桌面分身";
-    // 固定 1920x1080 基准桌面分辨率，外层窗口按 SmartSizing 自动等比缩放显示
+    // The tool's 1080p reference size; the window scales it to fit.  The tool
+    // in the clone puts the game in fullscreen, which fills exactly this (a
+    // window with its title bar did not fit and the taskbar covered it).
     const int DesktopWidth = 1920, DesktopHeight = 1080;
+    // A wrong password must not lock the account: a logon that has never
+    // worked is not retried, and reconnects stop after a few failures.
     const int MaxReconnects = 3;
+    // Wrong passwords typed in the sign-in box before giving up (Windows 11
+    // locks an account after 10 by default).
+    const int MaxPasswordTries = 3;
 
     static readonly string dataDir = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "yes-nk", "clone-desktop");
     static readonly string logPath = Path.Combine(dataDir, "viewer.log");
+    // Read by the tool outside: "started", "running PID" or "failed WHY".
     static readonly string launchResultPath = Path.Combine(dataDir, "launch-result.txt");
+    // Left by the tool in the clone when its run is done and 做完关闭分身 is on
+    // (Leo 2026-11-08): end the clone as 「直接關掉」 or 「搬回桌面」 does.
+    // Same name as END_REQUEST in clone_desktop.py.
     static readonly string endRequestPath = Path.Combine(dataDir, "end-request.txt");
 
     internal static void Log(string message)
@@ -168,12 +240,96 @@ static class Program
         catch { }
     }
 
+    // The tool's language, written by clone_desktop.open_viewer() (zh_CN,
+    // zh_TW, ...). The viewer's words are written in 繁中 and shown in 简中
+    // when the tool is in 简中: a 简中 player could not read the sign-in
+    // errors (player 2026-12-03). Without the file, Windows' own language.
+    static readonly string languagePath = Path.Combine(dataDir, "language.txt");
+
+    // 设置「最小化到托盘」, written by the tool (src/utils/tray_mode.py): there
+    // while it is on. Read every poll, so a change reaches an open window.
+    static readonly string trayPath = Path.Combine(dataDir, "tray-minimize.txt");
+    // The first time only, the icon says where the window went.
+    static readonly string trayTipPath = Path.Combine(dataDir, "tray-tip-shown.txt");
+    static ITaskbarList taskbar;
+
+    // false when Windows refused (the button then simply stays).
+    static bool TaskbarButton(IntPtr hwnd, bool show)
+    {
+        try
+        {
+            if (taskbar == null)
+            {
+                var list = (ITaskbarList)new TaskbarListClass();
+                list.HrInit();
+                taskbar = list;
+            }
+            if (show) taskbar.AddTab(hwnd); else taskbar.DeleteTab(hwnd);
+            return true;
+        }
+        catch (Exception ex) { Log("taskbar button failed: " + ex.Message); return false; }
+    }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+    static extern int LCMapStringEx(string locale, uint flags, string source, int sourceLength,
+        StringBuilder destination, int destinationLength, IntPtr version, IntPtr reserved, IntPtr sortHandle);
+    const uint LcmapSimplifiedChinese = 0x02000000;
+
+    static bool? simplified;
+
+    internal static bool Simplified()
+    {
+        if (simplified.HasValue) return simplified.Value;
+        string name = "";
+        try { if (File.Exists(languagePath)) name = File.ReadAllText(languagePath).Trim(); }
+        catch { }
+        if (name.Length == 0) name = System.Globalization.CultureInfo.CurrentUICulture.Name;
+        name = name.Replace('_', '-');
+        simplified = name.Equals("zh-CN", StringComparison.OrdinalIgnoreCase)
+                     || name.Equals("zh-SG", StringComparison.OrdinalIgnoreCase)
+                     || name.StartsWith("zh-Hans", StringComparison.OrdinalIgnoreCase);
+        return simplified.Value;
+    }
+
+    // Taiwan words that 简中 Windows and players say differently (the names
+    // of Windows' own settings first), changed before the characters are.
+    static readonly string[,] MainlandWords =
+    {
+        { "設定", "設置" }, { "帳戶", "賬戶" }, { "帳號", "賬號" }, { "登入", "登錄" },
+        { "變更密碼", "更改密碼" }, { "遠端", "遠程" }, { "重新開機", "重啟電腦" },
+        { "資料夾", "文件夾" }, { "視窗", "窗口" }, { "圖示", "圖標" }, { "伺服器", "服務器" },
+        { "網路", "網絡" }, { "連線", "連接" }, { "預設", "默認" },
+    };
+
+    // A player-facing text in the tool's language.
+    internal static string Say(string text)
+    {
+        if (string.IsNullOrEmpty(text) || !Simplified()) return text;
+        for (int i = 0; i < MainlandWords.GetLength(0); i++) text = text.Replace(MainlandWords[i, 0], MainlandWords[i, 1]);
+        try
+        {
+            var converted = new StringBuilder(text.Length + 16);
+            int length = LCMapStringEx("zh-CN", LcmapSimplifiedChinese, text, text.Length, converted, converted.Capacity,
+                IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+            if (length > 0) return converted.ToString(0, length);
+        }
+        catch (Exception ex) { Log("simplified text failed: " + ex.Message); }
+        return text;
+    }
+
+    // The clone's own message box, in the tool's language.
+    static void Tell(string text, MessageBoxIcon icon = MessageBoxIcon.Warning)
+    {
+        MessageBox.Show(Say(text), Title, MessageBoxButtons.OK, icon);
+    }
+
     static bool Enabled()
     {
         bool enabled;
         return WTSIsChildSessionsEnabled(out enabled) && enabled;
     }
 
+    // The port the Remote Desktop listener uses (BetterGI reads it the same way).
     static int RdpPort()
     {
         try
@@ -188,6 +344,8 @@ static class Program
         return 3389;
     }
 
+    // The account the clone signs in to: a Microsoft account signs in as
+    // MicrosoftAccount\<email>, a local one as MACHINE\user.
     static string DefaultAccount()
     {
         try
@@ -200,7 +358,255 @@ static class Program
             }
         }
         catch { }
-        return Environment.MachineName + "\\" + Environment.UserName;
+        // A company or school (domain) account is DOMAIN\\user; the PC name
+        // only works for a local account.
+        string domain = Environment.UserDomainName;
+        return (string.IsNullOrEmpty(domain) ? Environment.MachineName : domain) + "\\" + Environment.UserName;
+    }
+
+    // What the player typed in the sign-in box, in the form Remote Desktop
+    // understands. A bare e-mail on a PC that is not in a company domain is a
+    // Microsoft account: sent without 「MicrosoftAccount\\」 Windows looks for
+    // a company server for that e-mail and shows 「無法連接到本地安全機構」.
+    // 「.\\user」 and a bare 「user」 are this PC's own account.
+    internal static string NormalizeAccount(string account)
+    {
+        if (string.IsNullOrEmpty(account)) return account;
+        account = account.Trim();
+        bool inDomain = !string.Equals(Environment.UserDomainName, Environment.MachineName, StringComparison.OrdinalIgnoreCase);
+        if (account.StartsWith(".\\")) return Environment.MachineName + account.Substring(1);
+        if (account.IndexOf('\\') >= 0) return account;
+        if (account.IndexOf('@') >= 0) return inDomain ? account : "MicrosoftAccount\\" + account;
+        return (inDomain ? Environment.UserDomainName : Environment.MachineName) + "\\" + account;
+    }
+
+    // Windows' own answer for this account and password, asked only after the
+    // clone refused the sign-in: Remote Desktop shows one vague box
+    // (「出現身分驗證錯誤。無法連接到本地安全機構…」, player 2026-11-13) for
+    // several different causes. 0 = Windows accepts them.
+    internal static int CheckSignIn(string account, string password)
+    {
+        string domain = null, user = account ?? "";
+        int slash = user.IndexOf('\\');
+        if (slash >= 0) { domain = user.Substring(0, slash); user = user.Substring(slash + 1); }
+        // A Microsoft account is checked by its e-mail alone.
+        if (domain != null && domain.Equals("MicrosoftAccount", StringComparison.OrdinalIgnoreCase)) domain = null;
+        IntPtr token;
+        // 3 = network sign-in, the kind the clone does; 0 = default provider.
+        if (LogonUser(user, domain, password, 3, 0, out token)) { CloseHandle(token); return 0; }
+        return Marshal.GetLastWin32Error();
+    }
+
+    internal static bool IsMicrosoftAccount(string account)
+    {
+        return account != null && account.StartsWith("MicrosoftAccount\\", StringComparison.OrdinalIgnoreCase);
+    }
+
+    // A Microsoft account that only ever signs in to Windows with a PIN or
+    // face has no password Windows can check on its own, and the clone's
+    // sign-in (network level authentication, no PIN) is then refused with
+    // Windows' 「你的凭据不工作」「登录没有成功」 box even though the
+    // password is right (player 2026-11-30). Microsoft's own fix is
+    // 「runas /u:MicrosoftAccount\<e-mail> winver」 with the password once:
+    // an ordinary (interactive) sign-in that has Windows check the password
+    // with Microsoft and keep it. This is the same sign-in, with the password
+    // the player already gave the clone. 0 = Windows accepted it.
+    internal static int RefreshMicrosoftPassword(string account, string password)
+    {
+        string user = account.Substring(account.IndexOf('\\') + 1);
+        IntPtr token;
+        // 2 = interactive sign-in, what runas does; same domain form as runas.
+        if (LogonUser(user, "MicrosoftAccount", password, 2, 0, out token)) { CloseHandle(token); return 0; }
+        int code = Marshal.GetLastWin32Error();
+        // 1326 = wrong password: one try only, so a typo never locks the account.
+        if (code == 1326) return code;
+        if (LogonUser(user, null, password, 2, 0, out token)) { CloseHandle(token); return 0; }
+        return Marshal.GetLastWin32Error();
+    }
+
+    // CheckSignIn's code in player words; null = no clear answer.
+    internal static string SignInProblem(int code)
+    {
+        switch (code)
+        {
+            case 1326: return null;  // wrong account or password: the usual text
+            case 1330: return "這個 Windows 帳號的密碼已經過期。\n請按 Ctrl+Alt+Del，選「變更密碼」換一組新密碼，再開桌面分身。";
+            case 1907: return "Windows 要求這個帳號先換一組新密碼才能登入。\n請按 Ctrl+Alt+Del，選「變更密碼」換一組新密碼，再開桌面分身。";
+            case 1327: return "Windows 不讓這個帳號用密碼從分身登入（常見原因是帳號沒有設密碼）。\n請到「設定 > 帳戶 > 登入選項 > 密碼」設一組密碼，再開桌面分身。";
+            case 1331: return "這個 Windows 帳號被停用了，不能登入分身。";
+            case 1793: return "這個 Windows 帳號已經過期，不能登入分身。";
+            case 1909: return "密碼輸錯太多次，Windows 暫時鎖住這個帳號。\n請等 10 到 30 分鐘再開桌面分身，這次要打對密碼。";
+            case 1311:
+            case 1786:
+            case 1787:
+            case 1789:
+                return "這台電腦用公司或學校的帳號登入，Windows 要先連到公司或學校的伺服器確認密碼，現在連不到。\n" +
+                       "請連上公司或學校的網路（或 VPN）再開桌面分身；連不到的話請改用一般模式。";
+            case 1385:
+                return "Windows 的安全設定不讓這個帳號從分身登入（常見於公司或學校管理的電腦，或用過安全優化工具）。\n這台電腦不能用桌面分身，請改用一般模式。";
+            default: return null;
+        }
+    }
+
+    // Windows' answer for the typed password BEFORE the clone opens (player
+    // 2026-12-03: 「輸啥都是直接進去然後就報錯」 — the box took any password,
+    // the clone window opened and only then failed). A Microsoft account is
+    // checked like runas (see RefreshMicrosoftPassword), any other one with
+    // the network sign-in the clone itself does. 0 = Windows accepts them.
+    internal static int CheckBeforeSignIn(string account, string password)
+    {
+        int code = IsMicrosoftAccount(account) ? RefreshMicrosoftPassword(account, password) : CheckSignIn(account, password);
+        Log("password check before sign-in" + (IsMicrosoftAccount(account) ? " (as runas)" : "") + ": " +
+            (code == 0 ? "accepted" : "error " + code));
+        return code;
+    }
+
+    // A local account with no password at all: every typed password is
+    // "wrong", and the old message only said 「帳號或密碼不對」. Windows
+    // answers an empty password with 0, or 1327 when it lets an empty
+    // password sign in only at the PC itself. Asked once, after Windows
+    // refused the typed password.
+    internal static bool HasNoPassword(string account)
+    {
+        // This PC's own accounts only: a Microsoft account has no empty
+        // password to try, and a company server may lock after few tries.
+        if (!account.StartsWith(Environment.MachineName + "\\", StringComparison.OrdinalIgnoreCase)) return false;
+        int code = CheckSignIn(account, "");
+        Log("empty password check: " + (code == 0 ? "accepted" : "error " + code));
+        return code == 0 || code == 1327;
+    }
+
+    // Answers that already say the clone cannot sign in, so it is not opened:
+    // the account itself is the problem, whatever Remote Desktop would do.
+    // A Microsoft account's 1326 comes from the runas-style check, which is
+    // not the clone's own sign-in: after the last try the clone still tries
+    // it, as before (#653), so a right password Windows misjudged still works.
+    internal static bool StopsBeforeSignIn(string account, int code)
+    {
+        switch (code)
+        {
+            case 1326: return !IsMicrosoftAccount(account);
+            case 1330: case 1907: case 1331: case 1793: case 1909: return true;
+            default: return false;
+        }
+    }
+
+    internal const string NoPasswordText =
+        "這個 Windows 帳號沒有設密碼，桌面分身沒辦法登入（Windows 不讓沒有密碼的帳號從分身登入）。\n" +
+        "請到「設定 > 帳戶 > 登入選項 > 密碼」設一組密碼，再開桌面分身，登入框裡打這組新密碼。";
+
+    // Windows said the account or password is wrong.
+    internal static string WrongPasswordText(string account, bool fromSaved, string why = null)
+    {
+        return "登入桌面分身失敗：帳號或密碼不對。\n帳號：" + account +
+               (why != null ? "\n\nWindows 的說明：" + why : "") +
+               "\n\n登入框裡要打 Windows 帳號的密碼（用 Microsoft 帳號的是微軟密碼），不是 PIN；" +
+               "\n或這個帳號設成只能用 Windows Hello 登入，可以到「設定 > 帳戶 > 登入選項」關掉「只允許 Windows Hello 登入」。" +
+               (IsMicrosoftAccount(account)
+                   ? "\n微軟帳號要打登入 account.microsoft.com 用的那組密碼，而且電腦要連得上網路；微軟帳號設成「無密碼帳戶」的話，要先到 account.microsoft.com 的「安全性」把密碼加回來。"
+                   : "\n本機帳號要打開機登入時打的那組密碼。") +
+               (fromSaved ? "\n記住的密碼已經不能用（可能改過密碼），已經刪掉，下次會再問一次。" : "") +
+               "\n改好之後再打開一次桌面分身。";
+    }
+
+    // Credential boxes already open before the clone tried to sign in; any
+    // other is the one Remote Desktop opened.
+    internal static readonly System.Collections.Generic.HashSet<IntPtr> CredentialBoxesBefore =
+        new System.Collections.Generic.HashSet<IntPtr>();
+
+    static bool IsCredentialBox(IntPtr window, uint process, out string title)
+    {
+        title = null;
+        var name = new StringBuilder(64);
+        GetClassName(window, name, name.Capacity);
+        if (name.ToString() != "Credential Dialog Xaml Host" || !IsWindowVisible(window)) return false;
+        try
+        {
+            using (var broker = System.Diagnostics.Process.GetProcessById((int)process))
+            {
+                if (!broker.ProcessName.Equals("CredentialUIBroker", StringComparison.OrdinalIgnoreCase)) return false;
+                if (broker.SessionId != System.Diagnostics.Process.GetCurrentProcess().SessionId) return false;
+            }
+        }
+        catch { return false; }
+        var text = new StringBuilder(256);
+        GetWindowText(window, text, text.Capacity);
+        title = text.ToString();
+        return true;
+    }
+
+    internal static void NoteCredentialBoxes()
+    {
+        CredentialBoxesBefore.Clear();
+        EnumWindows(delegate (IntPtr window, IntPtr data)
+        {
+            uint process;
+            GetWindowThreadProcessId(window, out process);
+            string title;
+            if (IsCredentialBox(window, process, out title)) CredentialBoxesBefore.Add(window);
+            return true;
+        }, IntPtr.Zero);
+    }
+
+    // Remote Desktop's own error box (「遠端桌面連線」) stops everything until
+    // it is closed and tells the player nothing they can act on. Its text goes
+    // to the log, the box is closed, and the clone's own message says why.
+    static string CloseRdpDialogs(IntPtr form, bool signingIn)
+    {
+        string found = null;
+        uint self = (uint)System.Diagnostics.Process.GetCurrentProcess().Id;
+        EnumWindows(delegate (IntPtr window, IntPtr data)
+        {
+            uint owner;
+            GetWindowThreadProcessId(window, out owner);
+            string boxTitle;
+            if (signingIn && owner != self && !CredentialBoxesBefore.Contains(window) && IsCredentialBox(window, owner, out boxTitle))
+            {
+                // Windows' 「您的認證無效」 box, asking again for the password
+                // over the clone window (live 2026-11-13): it belongs to
+                // CredentialUIBroker, ignores WM_CLOSE and waits forever. Its
+                // broker is stopped, which cancels it; the clone's message
+                // then says what is wrong with the account.
+                try
+                {
+                    using (var broker = System.Diagnostics.Process.GetProcessById((int)owner))
+                    {
+                        if (broker.ProcessName.Equals("CredentialUIBroker", StringComparison.OrdinalIgnoreCase))
+                        {
+                            Log("closed Windows sign-in box over the clone: " + boxTitle);
+                            broker.Kill();
+                            if (found == null) found = "Windows 說登入的帳號或密碼無效";
+                        }
+                    }
+                }
+                catch (Exception ex) { Log("Windows sign-in box not closed: " + ex.Message); }
+                return true;
+            }
+            if (owner != self || window == form || !IsWindowVisible(window)) return true;
+            var name = new StringBuilder(64);
+            GetClassName(window, name, name.Capacity);
+            if (name.ToString() != "#32770") return true;
+            var caption = new StringBuilder(256);
+            GetWindowText(window, caption, caption.Capacity);
+            if (caption.ToString() == Title) return true;  // the clone's own message
+            var text = new StringBuilder();
+            EnumChildWindows(window, delegate (IntPtr child, IntPtr unused)
+            {
+                var childClass = new StringBuilder(64);
+                GetClassName(child, childClass, childClass.Capacity);
+                if (childClass.ToString() != "Static") return true;
+                var line = new StringBuilder(1024);
+                GetWindowText(child, line, line.Capacity);
+                if (line.Length > 0) text.Append(text.Length > 0 ? " " : "").Append(line.ToString().Replace("\r", "").Replace("\n", " "));
+                return true;
+            }, IntPtr.Zero);
+            string said = caption + "：" + text;
+            Log("closed Remote Desktop box: " + said);
+            if (found == null) found = text.ToString();
+            PostMessage(window, 0x0010, IntPtr.Zero, IntPtr.Zero);  // WM_CLOSE
+            return true;
+        }, IntPtr.Zero);
+        return found;
     }
 
     static bool ReadSaved(out string account, out string password)
@@ -244,8 +650,20 @@ static class Program
         if (CredDelete(SavedTarget, CredTypeGeneric, 0)) Log("saved password deleted");
     }
 
-    // Windows 原生凭据弹窗（纯账号密码，无 PIN，带“记住我的凭据”）
-    static bool PromptCredentials(IntPtr parent, ref string account, out string password, out bool save)
+    // What the sign-in box says above the password: which password it wants
+    // for this account (players asked 「是電腦密碼還是什麼密碼？」, 2026-12-03).
+    internal static string PasswordHint(string account)
+    {
+        if (IsMicrosoftAccount(NormalizeAccount(account)))
+            return "這台電腦用 Microsoft 帳號登入：要打微軟帳號的密碼（登入 account.microsoft.com 用的那組），不是開機用的 PIN。";
+        return "要打這個 Windows 帳號的密碼（開機登入時打的那組），不是 PIN。電腦沒設密碼的話，要先設一組才能用分身。";
+    }
+
+    // Windows' own sign-in box, plain user name and password (no PIN tile),
+    // with a 「記住」 box. False when cancelled. authError 1326 asks again
+    // after Windows said the password is wrong, with Windows' own red text.
+    static bool PromptCredentials(IntPtr parent, ref string account, out string password, out bool save,
+        int authError = 0, string note = null)
     {
         password = null;
         save = false;
@@ -253,7 +671,8 @@ static class Program
         {
             hwndParent = parent,
             pszCaptionText = Title,
-            pszMessageText = "请输入本机 Windows 账户密码（微软账户请填微软密码，不是 PIN）。\n勾选「记住我的凭据」后下次开启分身无需再输入。",
+            pszMessageText = Say((note != null ? note + "\n" : "") + PasswordHint(account) +
+                                 "\n勾「記住」的話，下次開分身就不用再打。"),
         };
         info.cbSize = Marshal.SizeOf(typeof(CredUiInfo));
         int inSize = 0;
@@ -273,12 +692,12 @@ static class Program
         IntPtr outBuffer;
         uint outSize;
         bool saveBox = true;
-        int result = CredUIPromptForWindowsCredentials(ref info, 0, ref package, inBuffer, (uint)inSize,
+        int result = CredUIPromptForWindowsCredentials(ref info, authError, ref package, inBuffer, (uint)inSize,
             out outBuffer, out outSize, ref saveBox, CreduiwinGeneric | CreduiwinCheckbox);
         if (inBuffer != IntPtr.Zero) Marshal.FreeCoTaskMem(inBuffer);
         if (result != 0)
         {
-            Log("sign-in box closed, result " + result);
+            Log("sign-in box closed, result " + result);  // 1223 = cancelled
             return false;
         }
         try
@@ -298,11 +717,10 @@ static class Program
             save = saveBox;
             if (password.Length == 0)
             {
+                // Windows never lets an account without a password sign in to the clone.
                 Log("sign-in box: empty password");
-                MessageBox.Show(
-                    "桌面分身必须使用带密码的 Windows 账户登录。\n" +
-                    "若当前账户未设置密码，请先到系统「设置 > 账户 > 登录选项 > 密码」添加一个密码。",
-                    Title, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                Tell("分身要用 Windows 帳號的密碼登入，這次沒有打密碼。\n" +
+                     "如果這個帳號本來就沒有設密碼，要先到「設定 > 帳戶 > 登入選項 > 密碼」加一個，才能用桌面分身。");
             }
             return password.Length > 0;
         }
@@ -327,6 +745,9 @@ static class Program
             if (wait && logoff != null) logoff.WaitForExit(15000);
     }
 
+    // 搬回桌面: the game in the clone is gone after sign-out; open it again on
+    // the user's desktop through Explorer, so it starts as a normal user even
+    // when this viewer runs as Administrator.
     static void OpenOnDesktop(string uri)
     {
         System.Threading.Thread.Sleep(3000);
@@ -334,6 +755,7 @@ static class Program
         System.Diagnostics.Process.Start("explorer.exe", "\"" + uri + "\"");
     }
 
+    // X asks how to end the clone: 直接關掉 or 搬回桌面 (Leo, 2026-10-03).
     static string AskClose(Form owner, bool canMove)
     {
         string result = "cancel";
@@ -345,19 +767,19 @@ static class Program
         {
             box.Controls.Add(new Label
             {
-                Text = "要关闭桌面分身吗？分身里的游戏和脚本也会一起关闭。\n" +
-                       (canMove ? "选择「搬回桌面」会在关闭分身后，在主桌面重新打开游戏。" : ""),
+                Text = Say("要關掉桌面分身嗎？分身裡的遊戲和工具會一起關掉。\n" +
+                           (canMove ? "「搬回桌面」會接著在你的桌面打開遊戲。" : "")),
                 Location = new Point(16, 14), Size = new Size(410, 56),
             });
             int x = 16;
             Action<string, string> add = (label, value) =>
             {
-                var button = new Button { Text = label, Location = new Point(x, 84), Size = new Size(130, 30) };
+                var button = new Button { Text = Say(label), Location = new Point(x, 84), Size = new Size(130, 30) };
                 button.Click += delegate { result = value; box.Close(); };
                 box.Controls.Add(button);
                 x += 140;
             };
-            add("直接关掉", "end");
+            add("直接關掉", "end");
             if (canMove) add("搬回桌面", "move");
             add("取消", "cancel");
             box.ShowDialog(owner);
@@ -380,22 +802,111 @@ static class Program
         catch (Exception ex) { Log("launch result not written: " + ex.Message); }
     }
 
-    // 通过一次性 Windows 计划任务 (TASK_RUN_USE_SESSION_ID) 在子会话中免密启动 YES-NK
+    // Starts EXE on the clone desktop as this same user, with no password,
+    // through a one-off Task Scheduler task (BetterGI does the same in
+    // Service/ChildSession/ChildSessionProcessLauncher.cs).
     static string LaunchInClone(string exe, string arguments, string directory)
     {
         uint id;
         if (!WTSGetChildSessionId(out id) || id == 0 || id == uint.MaxValue)
-            return "failed 找不到桌面分身会话";
+            return "failed 找不到桌面分身";
         foreach (var process in System.Diagnostics.Process.GetProcessesByName(Path.GetFileNameWithoutExtension(exe)))
         {
             using (process)
             {
-                try { if (process.SessionId == (int)id) return "running " + process.Id; }
+                // Only this same program counts: another Python program the
+                // player has open in the clone is also pythonw (a different installation).
+                // A path this viewer may not read (an elevated tool seen from a
+                // viewer without Administrator) counts as the tool, as before,
+                // so a second copy is not started.
+                try
+                {
+                    if (process.SessionId != (int)id) continue;
+                    string path = null;
+                    try { path = process.MainModule.FileName; }
+                    catch { }
+                    if (path == null ||
+                        string.Equals(Path.GetFullPath(path), Path.GetFullPath(exe), StringComparison.OrdinalIgnoreCase))
+                        return "running " + process.Id;
+                }
                 catch { }
             }
         }
         Type type = Type.GetTypeFromProgID("Schedule.Service");
-        if (type == null) return "failed 本机缺少任务计划程序服务";
+        if (type == null) return "failed 這台電腦沒有工作排程器";
+        // 「started」 only says Task Scheduler took the task, not that the tool
+        // is there.  4K 2026-12-08 (v0.5.33, installed tool, elevated viewer):
+        // two presses logged 「started」 and no pythonw ever showed in the
+        // clone, no log, no crash, no UAC; the same installed pythonw sent the
+        // same way without Administrator ran at once (probe A/B, session 3).
+        // So look for it, and when it is not there try the next way:
+        //   1. as before (Administrator when this viewer has it)
+        //   2. Administrator through cmd.exe /c (the way every 12-07 dev run
+        //      came up in the clone)
+        //   3. without Administrator (the tool there opens the game at its
+        //      own level, #723; live 4K 12-06 run B)
+        bool elevated = IsElevated();
+        string name = Path.GetFileNameWithoutExtension(exe);
+        if (StartInSession(type, exe, arguments, directory, id, elevated, exe))
+            return "started";
+        if (elevated)
+        {
+            Log("launch: " + name + " not in the clone after " + ToolAppearSeconds + " s, trying through cmd.exe");
+            string cmd = Path.Combine(Environment.SystemDirectory, "cmd.exe");
+            if (StartInSession(type, cmd, "/c \"\"" + exe + "\" " + (arguments ?? "") + "\"", directory, id, true, exe))
+                return "started";
+            Log("launch: still not in the clone, starting it without Administrator");
+            if (StartInSession(type, exe, arguments, directory, id, false, exe))
+                return "started";
+        }
+        Log("launch: " + name + " never showed in the clone");
+        return "failed 分身裡的工具沒有起來";
+    }
+
+    // How long a start may take to show up as a process in the clone (Task
+    // Scheduler starts it in well under a second when it works).
+    const int ToolAppearSeconds = 15;
+
+    // A process named NAME in session ID that started after SINCE.
+    static bool ToolAppeared(string tool, uint id, DateTime since, int seconds)
+    {
+        string name = Path.GetFileNameWithoutExtension(tool);
+        DateTime until = DateTime.Now.AddSeconds(seconds);
+        while (true)
+        {
+            foreach (var process in System.Diagnostics.Process.GetProcessesByName(name))
+            {
+                using (process)
+                {
+                    try
+                    {
+                        if (process.SessionId != (int)id) continue;
+                        if (process.StartTime < since) continue;
+                        if (!string.Equals(Path.GetFullPath(process.MainModule.FileName), Path.GetFullPath(tool),
+                                           StringComparison.OrdinalIgnoreCase)) continue;
+                        Log("launch: up in the clone, pid " + process.Id);
+                        return true;
+                    }
+                    catch { }
+                }
+            }
+            if (DateTime.Now >= until) return false;
+            System.Threading.Thread.Sleep(250);
+        }
+    }
+
+    // One start of EXE in session ID through a one-off Task Scheduler task;
+    // true when a process named TOOL showed there.  The task is kept until
+    // then (or the wait is over) and deleted after; when nothing showed, its
+    // state and last result go to viewer.log.
+    static bool StartInSession(Type type, string exe, string arguments, string directory, uint id, bool elevated, string tool)
+    {
+        try { return TryStartInSession(type, exe, arguments, directory, id, elevated, tool); }
+        catch (Exception ex) { Log("launch attempt failed: " + ex.Message); return false; }
+    }
+
+    static bool TryStartInSession(Type type, string exe, string arguments, string directory, uint id, bool elevated, string tool)
+    {
         string taskName = "yes-nk-clone-desktop-launch-" + Guid.NewGuid().ToString("N");
         string user;
         using (var identity = System.Security.Principal.WindowsIdentity.GetCurrent())
@@ -404,46 +915,58 @@ static class Program
         scheduler.Connect();
         dynamic folder = scheduler.GetFolder("\\");
         dynamic task = scheduler.NewTask(0);
-        task.RegistrationInfo.Author = "yes-nk";
-        task.RegistrationInfo.Description = "YES-NK 桌面分身：在子会话中启动工具（运行后立即删除）";
+        task.RegistrationInfo.Author = "YES-NK";
+        task.RegistrationInfo.Description = "YES-NK 桌面分身：在分身裡打開工具（開完就刪）";
         task.Settings.Enabled = true;
         task.Settings.Hidden = true;
         task.Settings.AllowDemandStart = true;
         task.Settings.DisallowStartIfOnBatteries = false;
         task.Settings.StopIfGoingOnBatteries = false;
         task.Settings.ExecutionTimeLimit = "PT0S";
+        // Task Scheduler starts programs below normal priority unless told otherwise.
         task.Settings.Priority = 4;
         task.Principal.UserId = user;
         task.Principal.LogonType = 3;  // TASK_LOGON_INTERACTIVE_TOKEN
-        task.Principal.RunLevel = IsElevated() ? 1 : 0;  // 提权启动，适配国服 WeGame/ACE
+        // The tool needs Administrator to start the game, and "Run as
+        // administrator" does not work inside the clone, so an elevated viewer
+        // starts it elevated (TASK_RUNLEVEL_HIGHEST) first.
+        task.Principal.RunLevel = elevated ? 1 : 0;
+        // The tool also says in its own log whether it got Administrator (#110).
+        Log("launch: run level " + (elevated ? "highest" : "limited") + ", " + Path.GetFileName(exe) + ", args " + (arguments ?? ""));
         dynamic action = task.Actions.Create(0);  // TASK_ACTION_EXEC
         action.Path = exe;
         action.Arguments = arguments ?? "";
         if (!string.IsNullOrEmpty(directory)) action.WorkingDirectory = directory;
-        bool registered = false;
+        dynamic registeredTask = folder.RegisterTaskDefinition(taskName, task, 2, user, null, 3, null);  // TASK_CREATE
         try
         {
-            dynamic registeredTask = folder.RegisterTaskDefinition(taskName, task, 2, user, null, 3, null);
-            registered = true;
+            DateTime since = DateTime.Now.AddSeconds(-1);
             registeredTask.RunEx(null, 4, (int)id, null);  // TASK_RUN_USE_SESSION_ID
-            return "started";
+            // Not deleted at once: kept until the start showed (or not).
+            if (ToolAppeared(tool, id, since, ToolAppearSeconds)) return true;
+            try
+            {
+                Log("launch task: state " + registeredTask.State + ", last result 0x" +
+                    ((int)registeredTask.LastTaskResult).ToString("X"));
+            }
+            catch { }
+            return false;
         }
         finally
         {
-            if (registered)
-            {
-                try { folder.DeleteTask(taskName, 0); }
-                catch (Exception ex) { Log("launch task not deleted: " + ex.Message); }
-            }
+            try { folder.DeleteTask(taskName, 0); }
+            catch (Exception ex) { Log("launch task not deleted: " + ex.Message); }
         }
     }
 
+    // Watch sign-in launches for five minutes, only in the child session.
     static readonly string StartupListFile = Path.Combine(dataDir, "startup-programs.txt");
     static readonly string StartupTaskListFile = Path.Combine(dataDir, "startup-tasks.txt");
     static int sweepGeneration;
 
     static void StartStartupSweep(uint session)
     {
+        int generation = System.Threading.Interlocked.Increment(ref sweepGeneration);
         var programs = new System.Collections.Generic.HashSet<string>(StringComparer.OrdinalIgnoreCase);
         try
         {
@@ -451,7 +974,7 @@ static class Program
                 if (line.Trim().Length > 0) programs.Add(line.Trim());
         }
         catch (Exception ex) { Log("startup sweep: no list (" + ex.Message + ")"); return; }
-
+        // Scheduled sign-in programs may also have svchost as their parent.
         var taskPrograms = new System.Collections.Generic.HashSet<string>(StringComparer.OrdinalIgnoreCase);
         try
         {
@@ -460,8 +983,9 @@ static class Program
         }
         catch { }
         if (programs.Count == 0 && taskPrograms.Count == 0) return;
-
-        int generation = System.Threading.Interlocked.Increment(ref sweepGeneration);
+        // Only what the sign-in started: a browser the game's launcher opens
+        // (e.g. a Google login) is also on the list but must stay.  Children
+        // of a closed one go too (Discord's updater starts Discord itself).
         var closed = new System.Collections.Generic.HashSet<int>();
         Func<int, int> parentOf = delegate (int pid)
         {
@@ -508,7 +1032,7 @@ static class Program
             {
                 using (var process = System.Diagnostics.Process.GetProcessById(pid))
                 {
-                    if (process.SessionId != (int)session) return;
+                    if (generation != System.Threading.Thread.VolatileRead(ref sweepGeneration) || process.SessionId != (int)session) return;
                     bool child;
                     lock (closed) child = closed.Contains(parent);
                     string path = process.MainModule.FileName;
@@ -516,7 +1040,9 @@ static class Program
                     if (!child && !programs.Contains(path) && !fromTask) return;
                     if (parent < 0) parent = parentOf(pid);
                     if (!startedBySignIn(parent, fromTask)) return;
+                    // Keep launchers opening a game URI.
                     if (fromTask && commandLineOf(pid).Contains("://")) return;
+                    if (generation != System.Threading.Thread.VolatileRead(ref sweepGeneration)) return;
                     lock (closed) closed.Add(pid);
                     Log("startup sweep: closing " + Path.GetFileName(path) + " in session " + session);
                     var kill = new System.Diagnostics.ProcessStartInfo("taskkill", "/T /F /PID " + pid)
@@ -528,6 +1054,9 @@ static class Program
         };
         var thread = new System.Threading.Thread(delegate ()
         {
+            // Win32_ProcessStartTrace is instant but needs admin; a column list
+            // there is rejected ("Invalid parameter", live 2026-10-04), so SELECT *.
+            // Without admin, Win32_Process creation events (polled each second).
             System.Management.ManagementEventWatcher watcher = null;
             try
             {
@@ -574,6 +1103,7 @@ static class Program
                     Log("startup sweep: no process-start events (" + ex2.Message + ")");
                 }
             }
+            // Whatever started before the watcher was listening.
             foreach (var process in System.Diagnostics.Process.GetProcesses())
             {
                 int pid = process.Id;
@@ -600,9 +1130,16 @@ static class Program
         catch (Exception ex) { result = "failed " + ex.Message; }
         WriteLaunchResult(result);
         if (result.StartsWith("failed") && tray != null)
-            tray.ShowBalloonTip(8000, Title, "未能在分身内自动拉起 YES-NK，请在分身窗口中手动打开。", ToolTipIcon.Warning);
+            tray.ShowBalloonTip(8000, Title, Say("沒辦法在分身裡自動打開工具，請在分身裡自己打開。"), ToolTipIcon.Warning);
     }
 
+    // Disconnect codes that mean the clone could not be reached at all, so no
+    // sign-in was tried and the password is not the problem: 260 / 1288 name
+    // lookup, 264 timeout, 516 connect failed, 520 host not found, 772 / 1028 /
+    // 2308 connection dropped. Same list as CONNECT_FAILURES in clone_desktop.py.
+    // A player got 516 with Windows' text about remote access being off and the
+    // PC being off (B站 2026-10-14), and the old message only talked about the
+    // password.
     static readonly int[] ConnectFailures = { 260, 264, 516, 520, 772, 1028, 1288, 2308 };
 
     internal static bool IsConnectFailure(int reason)
@@ -610,6 +1147,11 @@ static class Program
         return Array.IndexOf(ConnectFailures, reason) >= 0;
     }
 
+    // The clone is a Remote Desktop session of this PC to itself, so it needs
+    // Windows' 「遠端桌面服務」 (TermService). Optimisers and trimmed Windows
+    // builds stop, disable or remove it. Started here when it is only stopped
+    // (the viewer runs as Administrator; this lets no other PC in, Remote
+    // Desktop itself stays off). Returns what to tell the player, or null.
     static string CheckRemoteDesktopService()
     {
         try
@@ -621,8 +1163,8 @@ static class Program
                 string state = Convert.ToString(service["State"]);
                 Log("remote desktop service: " + mode + ", " + state);
                 if (mode == "Disabled")
-                    return "Windows 的「远程桌面服务 (TermService)」已被禁用，桌面分身依赖此服务。\n" +
-                           "请回到 YES-NK 桌面分身页面点击「帮我打开」。";
+                    return "Windows 的「遠端桌面服務」被停用了，分身要靠它開第二個桌面。\n" +
+                           "請回到工具按「在桌面分身跑」，再按「幫我打開」。";
                 if (state != "Running")
                 {
                     object code = service.InvokeMethod("StartService", null);
@@ -641,24 +1183,26 @@ static class Program
         {
             Log("remote desktop service: " + ex.ErrorCode + " " + ex.Message);
             if (ex.ErrorCode == System.Management.ManagementStatus.NotFound)
-                return "本机缺少 Windows「远程桌面服务 (TermService)」，无法使用桌面分身。\n" +
-                       "常见于精简版 Windows 或系统优化工具精简了服务，请改用主桌面后台模式。";
+                return "這台電腦沒有 Windows 的「遠端桌面服務」，不能用桌面分身。\n" +
+                       "常見於精簡版 Windows，或用過系統優化／精簡工具。請改用一般模式。";
         }
         catch (Exception ex) { Log("remote desktop service check failed: " + ex.Message); }
         return null;
     }
 
+    // Windows' own words for the last disconnect, for the log and the
+    // first-logon error message.
     static string Describe(dynamic ocx, int reason)
     {
-        if (reason < 0) return "（未收到断开原因）";
+        if (reason < 0) return "（沒有收到原因）";
         uint extended = 0;
         try { extended = (uint)(int)ocx.ExtendedDisconnectReason; } catch { }
         try
         {
             string text = ocx.GetErrorDescription((uint)reason, extended);
-            return text + "（代码 " + reason + "／" + extended + "）";
+            return text + "（代碼 " + reason + "／" + extended + "）";
         }
-        catch (Exception ex) { return "代码 " + reason + "／" + extended + "（" + ex.Message + "）"; }
+        catch (Exception ex) { return "代碼 " + reason + "／" + extended + "（" + ex.Message + "）"; }
     }
 
     [STAThread]
@@ -682,13 +1226,12 @@ static class Program
             Log("WTSEnableChildSessions(" + want + ") => " + ok + " (error " + error + "), enabled now = " + enabled);
             return enabled == want ? 0 : 1;
         }
-
         string account = null, launchExe = null, launchArgs = "", launchDir = null, moveUri = null;
         for (int i = 0; i < args.Length; i += 2)
         {
             if (i + 1 >= args.Length)
             {
-                MessageBox.Show("参数缺少值：" + args[i], Title);
+                MessageBox.Show(Say("參數少了值：") + args[i], Title);
                 return 2;
             }
             if (args[i] == "-user") account = args[i + 1];
@@ -698,7 +1241,7 @@ static class Program
             else if (args[i] == "-move") moveUri = args[i + 1];
             else
             {
-                MessageBox.Show("无法识别的参数：" + args[i], Title);
+                MessageBox.Show(Say("不認得的參數：") + args[i], Title);
                 return 2;
             }
         }
@@ -708,8 +1251,11 @@ static class Program
         {
             if (!firstInstance)
             {
+                // The clone is already signed in: start the tool there if it is not running.
+                // From the tool's start button the task just goes on there, so
+                // no message (Leo 2026-10-07); opened by hand, say where it is.
                 if (launchExe != null) LaunchOnce(launchExe, launchArgs, launchDir, null);
-                else MessageBox.Show("YES-NK 桌面分身已经在运行（请查看右下角系统托盘图标）。", Title);
+                else MessageBox.Show(Say("桌面分身已經開著了（看右下角的圖示）。"), Title);
                 return 1;
             }
             return Run(account, launchExe, launchArgs, launchDir, moveUri);
@@ -720,41 +1266,80 @@ static class Program
     {
         if (!Enabled())
         {
-            MessageBox.Show("桌面分身尚未开启。\n请先在 YES-NK 点击「第一次设定」（或运行 tools\\clone_desktop\\setup.ps1）。", Title);
+            MessageBox.Show(Say("桌面分身還沒開啟。\n請先執行一次 tools\\clone_desktop\\setup.ps1。"), Title);
             return 1;
         }
         Application.EnableVisualStyles();
         string serviceProblem = CheckRemoteDesktopService();
         if (serviceProblem != null)
         {
-            if (launchExe != null) WriteLaunchResult("failed 远程桌面服务不可用");
-            MessageBox.Show(serviceProblem, Title, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            if (launchExe != null) WriteLaunchResult("failed 遠端桌面服務不能用");
+            Tell(serviceProblem);
             return 1;
         }
-
-        string password;
-        bool fromSaved = false, saveAfterLogin = false;
-        string savedAccount;
-        if (ReadSaved(out savedAccount, out password))
+        string password = null;
+        bool fromSaved = false, saveAfterLogin = false, savedRefused = false, noPassword = false;
+        string savedAccount, savedPassword;
+        // Windows' answer for the password, asked before the clone opens.
+        int preCheck = -1;
+        if (ReadSaved(out savedAccount, out savedPassword))
         {
-            fromSaved = true;
             if (account == null) account = savedAccount;
-        }
-        else
-        {
-            if (account == null) account = DefaultAccount();
-            if (!PromptCredentials(IntPtr.Zero, ref account, out password, out saveAfterLogin))
+            preCheck = CheckBeforeSignIn(NormalizeAccount(account), savedPassword);
+            if (preCheck == 1326 && !IsMicrosoftAccount(NormalizeAccount(account)))
             {
-                if (launchExe != null) WriteLaunchResult("failed 未输入登录密码");
-                return 1;
+                // Changed since it was saved: ask again instead of failing.
+                Log("saved password refused by Windows, asking again");
+                ForgetSaved();
+                savedRefused = true;
+            }
+            else
+            {
+                fromSaved = true;
+                password = savedPassword;
             }
         }
-
-        Log("viewer start, user " + account + (fromSaved ? " (saved password)" : ""));
+        if (password == null)
+        {
+            if (account == null) account = DefaultAccount();
+            int authError = 0;
+            string note = savedRefused ? "記住的密碼已經不能用了（可能改過密碼），請再打一次。" : null;
+            for (int tries = 1; ; tries++)
+            {
+                if (!PromptCredentials(IntPtr.Zero, ref account, out password, out saveAfterLogin, authError, note))
+                {
+                    if (launchExe != null) WriteLaunchResult("failed 沒有輸入密碼");
+                    return 1;
+                }
+                string target = NormalizeAccount(account);
+                preCheck = CheckBeforeSignIn(target, password);
+                if (preCheck != 1326) break;
+                // Every password is wrong for an account without one.
+                if (tries == 1 && HasNoPassword(target)) { noPassword = true; break; }
+                // A few tries only: wrong passwords can lock the account.
+                if (tries >= MaxPasswordTries) break;
+                authError = 1326;
+                note = "密碼不對，請再打一次（第 " + (tries + 1) + " 次，共 " + MaxPasswordTries + " 次）。";
+            }
+        }
+        string typed = account;
+        account = NormalizeAccount(account);
+        Log("viewer start, user " + account + (typed != account ? " (typed " + typed + ")" : "") + (fromSaved ? " (saved password)" : ""));
+        if (noPassword || StopsBeforeSignIn(account, preCheck))
+        {
+            // Windows already said the clone cannot sign in with these: say
+            // why now, without opening a clone window that only fails.
+            Log("not opening the clone, sign-in check error " + preCheck + (noPassword ? " (account has no password)" : ""));
+            if (launchExe != null) WriteLaunchResult("failed 沒有登入分身");
+            Tell(noPassword ? NoPasswordText
+                 : preCheck == 1326 ? WrongPasswordText(account, false)
+                 : "登入桌面分身失敗。\n\n" + SignInProblem(preCheck) + "\n帳號：" + account);
+            return 1;
+        }
         Rectangle work = Screen.PrimaryScreen != null ? Screen.PrimaryScreen.WorkingArea : new Rectangle(0, 0, 1920, 1080);
         int formWidth = Math.Max(1000, Math.Min(1600, (int)(work.Width * 0.85)));
         int formHeight = Math.Max(620, Math.Min(940, (int)(work.Height * 0.86)));
-        var form = new Form { Text = Title + "（连接中）", Width = formWidth, Height = formHeight };
+        var form = new Form { Text = Title + Say("（連線中）"), Width = formWidth, Height = formHeight };
         Icon icon = SystemIcons.Application;
         try { icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
         form.Icon = icon;
@@ -772,14 +1357,21 @@ static class Program
         bool everConnected = false;
         bool launchPending = launchExe != null;
         DateTime connectedSince = DateTime.MaxValue;
+        bool sweepStarted = false;
         int failedReconnects = 0;
         int last = -1;
         DateTime lastAttempt = DateTime.Now;
+        string rdpBoxText = null;
+        // A Microsoft account was checked like runas just above: retry that
+        // once after a refused sign-in only when it was accepted.
+        bool microsoftRetried = !(IsMicrosoftAccount(account) && preCheck == 0);
+        int microsoftCheck = IsMicrosoftAccount(account) ? preCheck : -1;
         var timer = new Timer { Interval = 2000 };
 
         Action connect = delegate
         {
             lastAttempt = DateTime.Now;
+            NoteCredentialBoxes();
             try
             {
                 ocx.Server = "localhost";
@@ -789,8 +1381,10 @@ static class Program
                 ocx.DesktopWidth = DesktopWidth;
                 ocx.DesktopHeight = DesktopHeight;
                 try { ocx.AdvancedSettings2.SmartSizing = true; } catch { }
+                // Reconnecting must not pull the keyboard away from what the user is doing.
                 try { ocx.AdvancedSettings2.GrabFocusOnConnect = false; } catch { }
                 try { ocx.ColorDepth = 32; } catch { }
+                // Alt+Tab and other Windows keys go into the clone while its window has focus (as BetterGI).
                 try { ocx.SecuredSettings2.KeyboardHookMode = 1; } catch { }
                 try { ocx.AdvancedSettings7.EnableCredSspSupport = true; } catch { }
                 object yes = true;
@@ -810,9 +1404,36 @@ static class Program
         };
 
         Action show = delegate { form.Show(); form.WindowState = FormWindowState.Normal; form.Activate(); };
+        // 最小化到托盘: no taskbar button while minimised with the setting on.
+        bool tabHidden = false;
+        Action followTray = delegate
+        {
+            if (form.WindowState == FormWindowState.Minimized && File.Exists(trayPath))
+            {
+                if (!tabHidden && TaskbarButton(form.Handle, false))
+                {
+                    tabHidden = true;
+                    Log("window minimised to the tray");
+                    if (!File.Exists(trayTipPath))
+                    {
+                        try { File.WriteAllText(trayTipPath, "1"); } catch { }
+                        tray.ShowBalloonTip(5000, Title, Say("桌面分身縮到右下角了，分身會繼續跑。點一下這個圖示就能打開。"), ToolTipIcon.Info);
+                    }
+                }
+            }
+            else if (tabHidden && TaskbarButton(form.Handle, true))
+            {
+                tabHidden = false;
+                Log("window back on the taskbar");
+            }
+        };
+        form.Resize += delegate
+        {
+            try { followTray(); } catch (Exception ex) { Log("tray failed: " + ex.Message); }
+        };
         var menu = new ContextMenuStrip();
-        menu.Items.Add("显示窗口", null, delegate { show(); });
-        menu.Items.Add("重新连接", null, delegate
+        menu.Items.Add(Say("顯示"), null, delegate { show(); });
+        menu.Items.Add(Say("重新連線"), null, delegate
         {
             Log("manual reconnect");
             failedReconnects = 0;
@@ -820,12 +1441,16 @@ static class Program
             lastAttempt = DateTime.MinValue;
             try { if ((int)ocx.Connected != 0) ocx.Disconnect(); } catch { }
         });
-        menu.Items.Add("结束分身（游戏和脚本一起关）", null, delegate { form.Close(); });
+        menu.Items.Add(Say("結束分身（遊戲和工具一起關）"), null, delegate { form.Close(); });
         tray.ContextMenuStrip = menu;
         tray.DoubleClick += delegate { show(); };
+        // One click opens it too (it may have no taskbar button, 最小化到托盘).
+        tray.MouseClick += (sender, e) => { if (e.Button == MouseButtons.Left) show(); };
+        tray.BalloonTipClicked += delegate { show(); };
 
         form.FormClosing += (sender, e) =>
         {
+            // Closing always ends the clone, so nothing is left running in it (Leo, 2026-10-03).
             if (!closingForReal)
             {
                 string answer = e.CloseReason == CloseReason.UserClosing ? AskClose(form, moveUri != null) : "end";
@@ -838,9 +1463,10 @@ static class Program
                 catch (Exception ex) { Log("close failed: " + ex.Message); }
             }
             wantReconnect = false;
+            System.Threading.Interlocked.Increment(ref sweepGeneration);
             timer.Stop();
             tray.Visible = false;
-            if (launchPending) { launchPending = false; WriteLaunchResult("failed 分身窗口在登录完成前关闭"); }
+            if (launchPending) { launchPending = false; WriteLaunchResult("failed 分身視窗在登入前關掉了"); }
             Log("viewer closing (" + e.CloseReason + ")");
         };
 
@@ -850,11 +1476,12 @@ static class Program
             {
                 if (!closingForReal && File.Exists(endRequestPath))
                 {
+                    // "end" = 直接關掉, "move" = 搬回桌面 (Leo 2026-11-08), as the X asks.
                     string asked = "end";
                     try { asked = File.ReadAllText(endRequestPath).Trim(); } catch { }
                     try { File.Delete(endRequestPath); } catch { }
                     bool move = asked == "move" && moveUri != null;
-                    Log("end asked by tool in clone: " + asked);
+                    Log("end asked by the tool in the clone: " + asked);
                     closingForReal = true;
                     try
                     {
@@ -865,7 +1492,15 @@ static class Program
                     form.Close();
                     return;
                 }
-
+                // While the first sign-in is still going (state 2), Windows
+                // may ask again for the password in its own box. Elevated,
+                // that box has no owner (live 2026-11-13), so it is found by
+                // its class, process and session, and only if it is new.
+                // Again every poll: the setting may have changed, and Windows
+                // puts every button back when Explorer restarts.
+                followTray();
+                string boxText = CloseRdpDialogs(form.Handle, !everConnected && last == 2);
+                if (boxText != null) rdpBoxText = boxText;
                 int state = (int)ocx.Connected;  // 0 disconnected, 1 connected, 2 connecting
                 if (state != last)
                 {
@@ -879,34 +1514,53 @@ static class Program
                     }
                     Log("state " + last + " -> " + state + extra);
                     last = state;
-                    form.Text = Title + (state == 1 ? "（最小化也会继续跑）" : state == 2 ? "（连接中）" : "（未连接）");
+                    form.Text = Title + Say(state == 1 ? "（縮到最小也會繼續跑）" : state == 2 ? "（連線中）" : "（沒有連線）");
                 }
-
                 if (state == 1)
                 {
                     failedReconnects = 0;
+                    // Connected means Windows accepted the sign-in (network level authentication).
                     everConnected = true;
                     if (saveAfterLogin)
                     {
+                        // Only a password that worked is kept.
                         saveAfterLogin = false;
                         Save(account, password);
                     }
                     if (connectedSince == DateTime.MaxValue)
                     {
                         connectedSince = DateTime.Now;
-                        uint sweepSession;
-                        if (WTSGetChildSessionId(out sweepSession)) StartStartupSweep(sweepSession);
+                        sweepStarted = false;
                     }
+                    // Windows can name the clone's session a moment after it
+                    // says connected (2K viewer.log 2026-12-04: 3 of 4 sign-ins
+                    // logged no child_session and no sweep), so look again on
+                    // each tick of the first minute instead of only once.
+                    if (!sweepStarted && (DateTime.Now - connectedSince).TotalSeconds < 60)
+                    {
+                        uint sweepSession;
+                        if (WTSGetChildSessionId(out sweepSession) && sweepSession != 0 && sweepSession != uint.MaxValue)
+                        {
+                            sweepStarted = true;
+                            Log("startup sweep: start, session " + sweepSession);
+                            StartStartupSweep(sweepSession);
+                        }
+                    }
+                    // Give the clone's desktop a few seconds after sign-in before starting the tool.
                     DateTime login = rdp.Sink.LoginTime;
-                    if (launchPending && ((login != DateTime.MinValue && (DateTime.Now - login).TotalSeconds >= 3)
+                    if (launchPending && (sweepStarted || (DateTime.Now - connectedSince).TotalSeconds >= 60)
+                        && ((login != DateTime.MinValue && (DateTime.Now - login).TotalSeconds >= 3)
                                           || (DateTime.Now - connectedSince).TotalSeconds >= 20))
                     {
                         launchPending = false;
                         LaunchOnce(launchExe, launchArgs, launchDir, tray);
                     }
                 }
-                else connectedSince = DateTime.MaxValue;
-
+                else if (connectedSince != DateTime.MaxValue)
+                {
+                    connectedSince = DateTime.MaxValue;
+                    System.Threading.Interlocked.Increment(ref sweepGeneration);
+                }
                 if (state != 0 || !wantReconnect || (DateTime.Now - lastAttempt).TotalSeconds < 5) return;
                 if (!everConnected)
                 {
@@ -916,38 +1570,69 @@ static class Program
                     Log("first logon failed, not retrying: " + why);
                     if (IsConnectFailure(reason))
                     {
+                        // Never reached the sign-in: keep a saved password.
                         if (launchPending) { launchPending = false; WriteLaunchResult("failed noconnect " + reason); }
-                        MessageBox.Show(
-                            "连不上桌面分身（不是密码问题）。\n\nWindows 返回说明：" + why +
-                            "\n\n请按顺序排查：" +
-                            "\n1. 关闭此窗口和 YES-NK，重新打开后再点一次「在桌面分身跑」。" +
-                            "\n2. 重启电脑后再试（首次开启子会话常需重启后生效）。" +
-                            "\n3. 若安装过 RDP Wrapper 或用过系统精简工具，Windows「远程桌面服务」可能受损。",
+                        // The folder path is shown as it is, never converted.
+                        MessageBox.Show(Say(
+                            "連不上桌面分身（不是密碼的問題）。\n\nWindows 的說明：" + why +
+                            "\n\n請依序試：" +
+                            "\n1. 關掉這個視窗和工具，重新打開工具再按一次「在桌面分身跑」。" +
+                            "\n2. 重新開機後再試（剛設定完，常要重新開機才生效）。" +
+                            "\n3. 用過系統優化／精簡工具，或裝過 RDP Wrapper 的電腦，Windows 的「遠端桌面服務」可能被改掉，分身會開不了。" +
+                            "\n\n還是不行的話，請把這個資料夾裡的 viewer.log 傳給我們：\n") + dataDir,
                             Title, MessageBoxButtons.OK, MessageBoxIcon.Warning);
                         closingForReal = true;
                         form.Close();
                         return;
                     }
-                    if (fromSaved) ForgetSaved();
-                    if (launchPending) { launchPending = false; WriteLaunchResult("failed 登录桌面分身失败"); }
-                    MessageBox.Show(
-                        "登录桌面分身失败。\n\nWindows 返回说明：" + why +
-                        "\n\n常见原因：" +
-                        "\n1. 需输入 Windows 账户密码（微软账户填微软密码），不能填 PIN。" +
-                        "\n2. 若只用过 PIN/人脸开机，请按 Win+L 选择钥匙图标用密码登录一次电脑。" +
-                        "\n3. 若系统开启了「仅允许 Windows Hello 登录」，请在 YES-NK 桌面分身页点击「帮我关掉」。" +
-                        (fromSaved ? "\n（原记住的凭据已失效并自动清除，下次将重新询问密码。）" : ""),
-                        Title, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    if (!microsoftRetried && IsMicrosoftAccount(account))
+                    {
+                        // Once: have Windows check the Microsoft account
+                        // password like runas, then sign in to the clone again.
+                        microsoftRetried = true;
+                        microsoftCheck = RefreshMicrosoftPassword(account, password);
+                        Log("Microsoft account password check (as runas): " + (microsoftCheck == 0 ? "accepted, retrying the clone once" : "error " + microsoftCheck));
+                        if (microsoftCheck == 0)
+                        {
+                            rdpBoxText = null;
+                            wantReconnect = true;
+                            connect();
+                            return;
+                        }
+                    }
+                    int check = CheckSignIn(account, password);
+                    // Windows checked the Microsoft account password itself: its answer counts.
+                    if (microsoftCheck == 1326) check = 1326;
+                    string problem = SignInProblem(check);
+                    if (microsoftCheck == 0 && problem == null)
+                        problem = "Windows 已經跟微軟確認這組密碼是對的，但分身還是登不進去。\n" +
+                                  "請按 Win+L 鎖定畫面，選「登入選項」裡的鑰匙圖示，用微軟帳號的密碼（不是 PIN）登入電腦一次；" +
+                                  "還是不行就重新開機，再開桌面分身。";
+                    Log("sign-in check: " + (check == 0 ? "Windows accepts this account and password" : "error " + check));
+                    if (rdpBoxText != null) why = rdpBoxText + (why.StartsWith("（") ? why : "（" + why + "）");
+                    // Only a password Windows itself rejects is forgotten.
+                    if (fromSaved && check != 0 && problem == null) ForgetSaved();
+                    if (launchPending) { launchPending = false; WriteLaunchResult("failed 沒有登入分身"); }
+                    if (problem != null || check == 0)
+                    {
+                        if (problem == null)
+                            problem = "帳號和密碼都對，但 Windows 不讓分身用這個帳號登入。\n" +
+                                      "常見於公司或學校管理的電腦（用公司或學校的帳號登入 Windows），這種電腦不能用桌面分身，請改用一般模式。";
+                        Tell("登入桌面分身失敗。\n\n" + problem + "\n\nWindows 的說明：" + why + "\n帳號：" + account);
+                        closingForReal = true;
+                        form.Close();
+                        return;
+                    }
+                    Tell(WrongPasswordText(account, fromSaved, why));
                     closingForReal = true;
                     form.Close();
                     return;
                 }
-
                 if (failedReconnects >= MaxReconnects)
                 {
                     wantReconnect = false;
                     Log("giving up after " + failedReconnects + " reconnects");
-                    tray.ShowBalloonTip(5000, Title, "分身重连失败，请右键托盘图标点击「重新连接」或关闭后重开。", ToolTipIcon.Warning);
+                    tray.ShowBalloonTip(5000, Title, Say("分身連不回去了。右鍵這個圖示按「重新連線」，不行的話把這個視窗關掉再打開。"), ToolTipIcon.Warning);
                     return;
                 }
                 failedReconnects++;
@@ -956,10 +1641,13 @@ static class Program
             }
             catch (Exception ex) { Log("poll failed: " + ex.Message); }
         };
-
+        // One left from before must not end the new clone at once.
         try { File.Delete(endRequestPath); } catch { }
         timer.Start();
 
+        // The Microsoft account password was already checked like runas
+        // before this (CheckBeforeSignIn), so the player never sees Windows'
+        // 「你的凭据不工作」 box (Leo 2026-11-30 「不能直接修好？」).
         connect();
         Application.Run(form);
         tray.Visible = false;

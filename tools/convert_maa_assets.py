@@ -34,10 +34,13 @@ CALIBRATED_CN_FEATURES: frozenset[str] = frozenset(
     {
         "lobby_mail_icon",
         "lobby_cash_shop_icon",
+        "lobby_shop_icon",
         "lobby_ark_icon",
+        "lobby_mission_icon",
         "lobby_friend_icon",
         "lobby_union_icon",
         "lobby_nikke_nav",
+        "lobby_recruit_icon",
         "outpost_bulletin_icon",
         "lobby_outpost_defense_btn",
     }

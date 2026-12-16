@@ -1,0 +1,11 @@
+YES-NK 第三方开源参考与游戏文本数据声明
+========================================
+
+1. 妮姬咨询简中问答数据集 (`assets/data/advise_answers_zh.json`)：
+   - 对话文本版权归《胜利女神：妮姬 / 胜利女神：新的希望》游戏著作权方（SHIFT UP Corp. 等）所有，仅供个人学习与自动化脚本离线查询使用。
+   - 数据整理参考了 GPL-3.0 开源项目 `ok-nikke` (https://github.com/c6n1aa/ok-nikke) 与 `NIKKEAutoScript` (https://github.com/megumiss/NIKKEAutoScript) 公开整理的对答语料。
+
+2. 算法与机制借鉴说明：
+   - 活动关卡序列共识解析、小字区域 OCR 预放大与帧级缓存设计思路参考自 `ok-nikke` (GPL-3.0)。
+   - 点击死循环哨兵与注册表 AutoHDR 诊断思路参考自 `NIKKEAutoScript` (GPL-3.0)。
+   - 可选 `WM_POINTER` 合成触控指针后端实现参考了 Windows 合成指针 API 及 `MaaFramework` (`AnchoredTouchInput`) 设计原理。

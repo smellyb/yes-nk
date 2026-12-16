@@ -24,6 +24,7 @@ import {
   LogEntry,
   NavSection,
   RunRecord,
+  ScheduleSlotSummary,
   TaskStatus,
 } from '../types';
 import {
@@ -50,10 +51,12 @@ interface HomePageProps {
   autorunInClone: boolean;
   scheduleEnabled: boolean;
   scheduleTime: string;
+  scheduleSlots?: ScheduleSlotSummary[];
   onToggleAutorun: (val: boolean) => void;
   onToggleAutorunClone: (val: boolean) => void;
   onToggleSchedule: (val: boolean) => void;
   onChangeScheduleTime: (time: string) => void;
+  onToggleScheduleSlot?: (slotId: string) => void;
   onToggleTask: (taskId: string) => void;
   onOpenTaskDetail: (taskId: string) => void;
   onStartDaily: (inClone: boolean) => void;
@@ -81,7 +84,7 @@ function getCategoryIcon(category: AutomationTask['category']) {
 function getTodayHeaderText(): string {
   const now = new Date();
   const weekdays = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
-  return `${now.getMonth() + 1}月${now.getDate()}日 ${weekdays[now.getDay()]} · 下次刷新 明天 05:00`;
+  return `${now.getMonth() + 1}月${now.getDate()}日 ${weekdays[now.getDay()]} · 下次刷新 明天 04:00 (UTC+8)`;
 }
 
 export default function HomePage({
@@ -100,10 +103,12 @@ export default function HomePage({
   autorunInClone,
   scheduleEnabled,
   scheduleTime,
+  scheduleSlots = [],
   onToggleAutorun,
   onToggleAutorunClone,
   onToggleSchedule,
   onChangeScheduleTime,
+  onToggleScheduleSlot,
   onToggleTask,
   onOpenTaskDetail,
   onStartDaily,
@@ -498,7 +503,7 @@ export default function HomePage({
               ? '到「任务设定」或下方勾选要跑的国服日常项目'
               : remainingCount > 0
               ? `预计 ${estimatedMin} 分钟（已转换 Shinarin/MaaNikke 全部 22 条流水线）`
-              : '明天 05:00 自动刷新，可在今日报表查看明细'}
+              : '明天 04:00 (UTC+8) 自动刷新，可在今日报表查看明细'}
           </p>
           <div className="pt-2">
             <button
@@ -671,9 +676,27 @@ export default function HomePage({
           </div>
           <div className="text-xs text-[var(--yes-ink3)] truncate">
             {scheduleEnabled
-              ? `每天 ${scheduleTime} 自动执行日常（国服 05:00 刷新后）`
-              : '打开开关设定每天几点自动跑'}
+              ? `每天 ${scheduleTime} 自动执行日常（NIKKE 04:00 刷新后）`
+              : '打开开关设定每天几点自动跑（04:00 UTC+8 刷新后推荐）'}
           </div>
+          {scheduleSlots.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+              {scheduleSlots.map((slot) => (
+                <button
+                  key={slot.id}
+                  type="button"
+                  onClick={() => onToggleScheduleSlot?.(slot.id)}
+                  className={`px-2 py-0.5 rounded-full text-[11px] font-mono transition-colors cursor-pointer ${
+                    scheduleEnabled && slot.enabled
+                      ? 'bg-[var(--yes-accent-soft)] text-[var(--yes-primary)]'
+                      : 'bg-[var(--yes-inset)] text-[var(--yes-ink3)]'
+                  }`}
+                >
+                  {slot.daysLabel} {slot.time}
+                </button>
+              ))}
+            </div>
+          )}
         </div>
       </section>
 

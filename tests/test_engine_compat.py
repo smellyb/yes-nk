@@ -513,6 +513,81 @@ class EngineCompatTests(unittest.TestCase):
         self.assertIn("DesktopScaleFactor", cs_text)
         self.assertIn("DeviceScaleFactor", cs_text)
 
+    def test_windows_graphics_cross_thread_close_and_bitblt_zero_hwnd(self) -> None:
+        import logging
+        from yes_nk.compat import bitblt_gdi
+
+        # 1. WGC 跨线程 close 自动派发到工作线程，并安全兜底 0x8001010E (RPC_E_WRONG_THREAD)
+        close_threads: list[int] = []
+        mode = {"raise_wrong_thread": False}
+
+        class _FakeWGC:
+            def __init__(self) -> None:
+                self.lock = threading.RLock()
+                self.hwnd_window = None
+                self.frame_pool = None
+                self.session = None
+                self.item = object()
+                self.contexts = {"x": 1}
+                self.capture_hwnd = 123
+                self.capture_target_signature = (123,)
+
+            def start_or_stop(self, capture_cursor: bool = False) -> bool:
+                _ = capture_cursor
+                self.frame_pool = object()
+                self.session = object()
+                return True
+
+            def frame_arrived_callback(self, *args) -> None:
+                _ = args
+
+            def close(self) -> None:
+                close_threads.append(threading.get_ident())
+                if mode["raise_wrong_thread"]:
+                    err = OSError("RPC_E_WRONG_THREAD")
+                    err.winerror = -2147417842
+                    raise err
+                self.frame_pool = None
+                self.session = None
+
+        windows_graphics.patch_windows_graphics_capture_class(_FakeWGC)
+        cap = _FakeWGC()
+        main_tid = threading.get_ident()
+        start_tid: list[int] = []
+
+        def _start_worker() -> None:
+            start_tid.append(threading.get_ident())
+            cap.start_or_stop()
+
+        t_start = threading.Thread(target=_start_worker)
+        t_start.start()
+        t_start.join(timeout=2.0)
+        self.assertEqual(cap._ok_nk_capture_thread_id, start_tid[0])
+
+        # 主线程调用 stable_close：应派发到独立线程而非 main_tid
+        cap.close()
+        self.assertEqual(len(close_threads), 1)
+        self.assertNotEqual(close_threads[0], main_tid)
+        self.assertIsNone(cap._ok_nk_capture_thread_id)
+        self.assertIsNone(cap.frame_pool)
+
+        # 同线程抛出 0x8001010E 时不崩溃且清空引用
+        mode["raise_wrong_thread"] = True
+        cap.start_or_stop()
+        cap.close()
+        self.assertIsNone(cap.frame_pool)
+        self.assertIsNone(cap.session)
+        self.assertIsNone(cap.item)
+        self.assertEqual(cap.contexts, {})
+        self.assertEqual(cap.capture_hwnd, 0)
+
+        # 2. bitblt_gdi hwnd=0 / w=0 / h=0 不产生 ERROR 日志
+        with mock.patch.object(bitblt_gdi, "logger") as mock_logger:
+            res = bitblt_gdi.capture_by_bitblt(object(), 0, 0, 0, 0, 0, False)
+        self.assertIsNone(res)
+        mock_logger.error.assert_not_called()
+        mock_logger.debug.assert_called_once()
+
 
 if __name__ == "__main__":
     unittest.main()

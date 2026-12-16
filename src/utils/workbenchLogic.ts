@@ -1,11 +1,12 @@
-import {
+import type {
   AutomationTask,
   ClientSettings,
   DesktopCloneSettings,
   GeometryVerdict,
   RunMode,
   TriggerRule,
-} from '../types';
+  UiSettings,
+} from '../types.ts';
 
 const BASE_WIDTH = 1920;
 const BASE_HEIGHT = 1080;
@@ -124,12 +125,21 @@ export function buildLaunchCommand(desktopClone: DesktopCloneSettings): string {
   return 'python main.py';
 }
 
+export const DEFAULT_UI_SETTINGS: UiSettings = {
+  theme_mode: 'light',
+  autorun_enabled: false,
+  autorun_in_clone: true,
+  record_frames: false,
+};
+
 export function buildYesNkExportConfig(
   settings: ClientSettings,
   desktopClone: DesktopCloneSettings,
   tasks: AutomationTask[],
-  triggers: TriggerRule[]
+  triggers: TriggerRule[],
+  ui: Partial<UiSettings> = {}
 ) {
+  const mergedUi: UiSettings = { ...DEFAULT_UI_SETTINGS, ...ui };
   return {
     project: 'YES-NK',
     framework: 'ok-script',
@@ -140,6 +150,10 @@ export function buildYesNkExportConfig(
       switch_hotkey: desktopClone.switch_hotkey,
       auto_close_desktop_on_exit: desktopClone.auto_close_desktop_on_exit,
       prefer_borderless_1080p: desktopClone.prefer_borderless_1080p,
+      game_exe_path: desktopClone.game_exe_path,
+      launch_explorer_in_clone: desktopClone.launch_explorer_in_clone,
+      tray_minimize: desktopClone.tray_minimize,
+      post_run_clone_action: desktopClone.post_run_clone_action,
       resolved_interaction: resolveInteractionBackend(desktopClone.run_mode),
     },
     client: {
@@ -151,6 +165,12 @@ export function buildYesNkExportConfig(
       ocrConfidence: settings.ocrConfidence,
       templateThreshold: settings.templateThreshold,
       autoReturnLobby: settings.autoReturnLobby,
+    },
+    ui: {
+      theme_mode: mergedUi.theme_mode,
+      autorun_enabled: mergedUi.autorun_enabled,
+      autorun_in_clone: mergedUi.autorun_in_clone,
+      record_frames: mergedUi.record_frames,
     },
     daily_toggles: Object.fromEntries(tasks.map((t) => [t.name, t.enabled])),
     onetime_tasks: tasks.map((t, index) => ({

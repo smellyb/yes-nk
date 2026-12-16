@@ -23,6 +23,7 @@ from tools.convert_maa_assets import (
     convert_maa_directory_to_coco,
 )
 from yes_nk.config import PROJECT_ROOT, USER_OVERRIDE_CONFIG
+from yes_nk.game_path import resolve_launcher_exe_path
 from yes_nk.tasks.DailyTask import ALL_PIPELINE_SPECS
 from yes_nk.utils import desktop_clone as clone
 from yes_nk.utils.desktop_clone import (
@@ -64,6 +65,238 @@ BASIC_DAILY_KEYS: set[str] = {
     "通行证 (PASS) 奖励领取",
 }
 
+TASK_UI_META: dict[str, dict[str, Any]] = {
+    "启动登录与签到奖励": {
+        "short_name": "启动登录",
+        "icon": "log-in",
+        "kind": "claim",
+        "frequency": "daily",
+        "pinyin": "qddl qdjl",
+        "safety_note": "",
+    },
+    "邮箱一键领取": {
+        "short_name": "收取邮箱",
+        "icon": "mail",
+        "kind": "claim",
+        "frequency": "daily",
+        "pinyin": "sqyx yxyj",
+        "safety_note": "",
+    },
+    "好友友情点互赠": {
+        "short_name": "好友点数",
+        "icon": "users-round",
+        "kind": "claim",
+        "frequency": "daily",
+        "pinyin": "hyds hyyq",
+        "safety_note": "",
+    },
+    "前哨基地收菜与一举歼灭": {
+        "short_name": "前哨防御",
+        "icon": "shield",
+        "kind": "claim",
+        "frequency": "daily",
+        "pinyin": "qsfy qsjd yjjm",
+        "safety_note": "高危耗钻提示：若开启「使用钻石一举歼灭」，将消耗珠宝执行额外歼灭；默认仅执行每日 1 次免费一举歼灭。",
+    },
+    "公告栏派遣收取与重派": {
+        "short_name": "派遣任务",
+        "icon": "scroll-text",
+        "kind": "grow",
+        "frequency": "daily",
+        "pinyin": "pqrw ggl",
+        "safety_note": "",
+    },
+    "付费商店免费礼包领取": {
+        "short_name": "付费免费礼包",
+        "icon": "gift",
+        "kind": "trade",
+        "frequency": "daily",
+        "pinyin": "ffmflb ffsd",
+        "safety_note": "安全护栏已启用：仅领取明确标注「免费」的礼包档位，绝不触发付费金额或珠宝消费。",
+    },
+    "道具商店每日采购": {
+        "short_name": "普通商店",
+        "icon": "shopping-cart",
+        "kind": "trade",
+        "frequency": "daily",
+        "pinyin": "ptsd djsd",
+        "safety_note": "安全护栏提示：严禁耗钻刷新或购买普通商店商品，仅执行每日免费刷新与信用点折扣采购。",
+    },
+    "社交点招募（日常 1 抽）": {
+        "short_name": "友情招募",
+        "icon": "heart",
+        "kind": "grow",
+        "frequency": "daily",
+        "pinyin": "yqzm sjdzm",
+        "safety_note": "安全护栏已启用：仅在每日免费单抽或社交点数卡池招募，绝不动用珠宝、高级或普通招募券。",
+    },
+    "妮姬咨询与好感送礼": {
+        "short_name": "妮姬咨询",
+        "icon": "message-circle-heart",
+        "kind": "grow",
+        "frequency": "daily",
+        "pinyin": "njzx hgsl",
+        "safety_note": "库存消耗提示：若开启「顺带赠送 1 次好感礼物」，将消耗背包内的基础好感礼物库存。",
+    },
+    "装备升级（日常 1 次）": {
+        "short_name": "装备强化",
+        "icon": "hammer",
+        "kind": "grow",
+        "frequency": "daily",
+        "pinyin": "zbqh zbsj",
+        "safety_note": "安全策略：默认仅使用低阶强化素材升级 1 次未满级装备，绝不消耗珠宝或高阶企业共鸣材料。",
+    },
+    "同步器与循环室升级": {
+        "short_name": "循环室同步器",
+        "icon": "sparkles",
+        "kind": "grow",
+        "frequency": "daily",
+        "pinyin": "xhstbq tbq xhs",
+        "safety_note": "资源保护提示：「允许使用时间盒子道具」默认关闭，避免自动消耗囤积的资源箱子。",
+    },
+    "更生馆每日进度领取": {
+        "short_name": "妮姬解放",
+        "icon": "star",
+        "kind": "grow",
+        "frequency": "weekly",
+        "pinyin": "njjf gsg",
+        "safety_note": "安全护栏提示：仅领取已完成的解放任务点数，严禁消耗珠宝刷新或更换任务；全部角色解放后可关闭。",
+    },
+    "拦截战挑战与快速扫荡": {
+        "short_name": "拦截战",
+        "icon": "crosshair",
+        "kind": "fight",
+        "frequency": "daily",
+        "pinyin": "ljz yclz",
+        "safety_note": "",
+    },
+    "模拟室每日快速通关": {
+        "short_name": "模拟室",
+        "icon": "gamepad-2",
+        "kind": "fight",
+        "frequency": "daily",
+        "pinyin": "mns",
+        "safety_note": "",
+    },
+    "竞技场（新人 + 特殊 + 冠军）": {
+        "short_name": "竞技场",
+        "icon": "swords",
+        "kind": "fight",
+        "frequency": "daily",
+        "pinyin": "jjc xr ts gj",
+        "safety_note": "安全护栏已启用：仅使用免费刷新与免费挑战次数，检测到耗钻弹窗立刻中止。",
+    },
+    "无限之塔（企业塔每日推进）": {
+        "short_name": "无限之塔",
+        "icon": "castle",
+        "kind": "fight",
+        "frequency": "daily",
+        "pinyin": "wxzt qvt",
+        "safety_note": "",
+    },
+    "协同作战自动匹配": {
+        "short_name": "协同作战",
+        "icon": "link-2",
+        "kind": "week",
+        "frequency": "event",
+        "pinyin": "xtzz",
+        "safety_note": "",
+    },
+    "单人突击每日快速战斗": {
+        "short_name": "单人突击",
+        "icon": "sword",
+        "kind": "week",
+        "frequency": "event",
+        "pinyin": "drtj",
+        "safety_note": "",
+    },
+    "联盟突袭 (Beta)": {
+        "short_name": "联盟突袭",
+        "icon": "flame",
+        "kind": "week",
+        "frequency": "event",
+        "pinyin": "lmtx",
+        "safety_note": "",
+    },
+    "大型活动刷取与签到": {
+        "short_name": "活动关卡",
+        "icon": "calendar-range",
+        "kind": "week",
+        "frequency": "event",
+        "pinyin": "hdgk dxhd",
+        "safety_note": "",
+    },
+    "每日任务与活跃奖励领取": {
+        "short_name": "每日任务",
+        "icon": "list-checks",
+        "kind": "claim",
+        "frequency": "daily",
+        "pinyin": "mrrw hyjl",
+        "safety_note": "",
+    },
+    "通行证 (PASS) 奖励领取": {
+        "short_name": "通行证奖励",
+        "icon": "ticket",
+        "kind": "claim",
+        "frequency": "daily",
+        "pinyin": "txzjl pass",
+        "safety_note": "",
+    },
+}
+
+_PIPELINE_SPEC_BY_KEY: dict[str, tuple[str, bool, Any]] = {
+    key: (cat, default_enabled, task_cls)
+    for key, cat, default_enabled, task_cls in ALL_PIPELINE_SPECS
+}
+
+
+def get_task_ui_meta(key: str) -> dict[str, Any]:
+    """返回指定任务流水线的完整 UI 展示元数据（短名、Lucide 图标、语义分类、周期、拼音、安全提示）。"""
+    spec = _PIPELINE_SPEC_BY_KEY.get(key)
+    category = spec[0] if spec else "日常养成"
+    default_enabled = spec[1] if spec else False
+    raw = TASK_UI_META.get(key, {})
+    return {
+        "key": key,
+        "category": category,
+        "default_enabled": default_enabled,
+        "short_name": str(raw.get("short_name") or key),
+        "icon": str(raw.get("icon") or "circle-dashed"),
+        "kind": str(raw.get("kind") or "plain"),
+        "frequency": str(raw.get("frequency") or "daily"),
+        "pinyin": str(raw.get("pinyin") or ""),
+        "safety_note": str(raw.get("safety_note") or ""),
+    }
+
+
+def filter_tasks(
+    query: str = "",
+    category: str = "全部",
+    frequency: str | None = None,
+) -> list[str]:
+    """按搜索词（支持中文名/短名/拼音首字母）、分类与周期过滤 22 条任务流水线。"""
+    q = str(query or "").strip().casefold()
+    cat_filter = str(category or "全部").strip()
+    freq_filter = str(frequency).strip().casefold() if frequency else None
+    if freq_filter in ("", "全部", "all"):
+        freq_filter = None
+
+    matched: list[str] = []
+    for key, cat, _default_enabled, _cls in ALL_PIPELINE_SPECS:
+        if cat_filter and cat_filter != "全部" and cat != cat_filter:
+            continue
+        meta = get_task_ui_meta(key)
+        if freq_filter and meta["frequency"].casefold() != freq_filter:
+            continue
+        if q:
+            haystack = " ".join(
+                (key, meta["short_name"], meta["pinyin"], cat)
+            ).casefold()
+            if q not in haystack:
+                continue
+        matched.append(key)
+    return matched
+
 
 def get_grouped_pipelines() -> dict[str, list[tuple[str, bool]]]:
     """按 5 大类别返回全部 22 条流水线供桌面客户端分组渲染。"""
@@ -88,6 +321,7 @@ class DesktopLauncherState:
     theme_mode: str = "light"  # "light" (淡紫) | "dark" (深色)
     autorun_enabled: bool = False
     autorun_in_clone: bool = True
+    record_frames: bool = False
     daily_toggles: dict[str, bool] | None = None
 
     def __post_init__(self) -> None:
@@ -98,7 +332,7 @@ class DesktopLauncherState:
 @dataclass(frozen=True)
 class CloneLaunchOutcome:
     ok: bool
-    status: str  # "opened" | "unsupported" | "need_setup" | "service_disabled" | "service_missing" | "hello_only" | "declined" | "blocked"
+    status: str  # "opened" | "unsupported" | "need_setup" | "service_disabled" | "service_missing" | "hello_only" | "main_session_conflict" | "declined" | "blocked"
     message: str
 
 
@@ -146,6 +380,7 @@ class DesktopClientController:
         state.theme_mode = "dark" if saved_theme == "dark" else "light"
         state.autorun_enabled = bool(ui.get("autorun_enabled", state.autorun_enabled))
         state.autorun_in_clone = bool(ui.get("autorun_in_clone", state.autorun_in_clone))
+        state.record_frames = bool(ui.get("record_frames", state.record_frames))
 
         saved_daily = data.get("daily_toggles", {})
         if isinstance(saved_daily, dict):
@@ -191,6 +426,7 @@ class DesktopClientController:
                 "theme_mode": self.state.theme_mode,
                 "autorun_enabled": self.state.autorun_enabled,
                 "autorun_in_clone": self.state.autorun_in_clone,
+                "record_frames": self.state.record_frames,
             },
             "daily_toggles": dict(self.state.daily_toggles or DEFAULT_DAILY_TOGGLES),
         }
@@ -212,6 +448,8 @@ class DesktopClientController:
             base.append("--desktop-clone")
         if debug:
             base.append("--debug")
+        if self.state.record_frames:
+            base.append("--record-frames")
         return base
 
     def check_clone_environment(self) -> list[CloneCheck]:
@@ -238,6 +476,7 @@ class DesktopClientController:
         debug: bool = False,
         task_name: str = "全量日常一条龙",
         run_mode: str | None = None,
+        conflict_policy: str = "ignore",
     ) -> CloneLaunchOutcome:
         """与 YES-BD2「在桌面分身跑」完全一致的前置检查、投递工单与启动流程。"""
         from yes_nk.gui.shell import clone_flow
@@ -283,19 +522,37 @@ class DesktopClientController:
                 message="当前微软账户开启了「仅允许 Windows Hello 登录」，会拦截分身密码登录。",
             )
 
-        move_uri = self.state.game_exe_path or None
+        if launch_tool and conflict_policy in {"ask", "close"}:
+            conflicts = clone.main_session_conflicts()
+            if conflicts:
+                names = "、".join(dict.fromkeys(item["name"] for item in conflicts))
+                if conflict_policy == "ask":
+                    return CloneLaunchOutcome(
+                        ok=False,
+                        status="main_session_conflict",
+                        message=(
+                            f"检测到主桌面正在运行 {names}。国服 NIKKE 需要先登录 WeGame 才能正常打开，"
+                            "而主桌面运行的 WeGame/游戏会占用单开与缓存锁，导致分身内无法正常登录或拉起游戏。"
+                        ),
+                    )
+                clone.close_main_session_conflicts()
+
+        move_uri = self.state.game_exe_path or resolve_launcher_exe_path() or None
+        rec = bool(self.state.record_frames)
         if launch_tool:
             opened, flow_msg = clone_flow.open_clone_for_task(
                 task_name,
                 run_mode=run_mode,
                 debug=debug,
                 move_uri=move_uri,
+                record_frames=rec,
             )
         else:
             opened = clone.open_viewer(
                 launch_tool=False,
                 debug=debug,
                 move_uri=move_uri,
+                record_frames=rec,
             )
             flow_msg = ""
 

@@ -23,6 +23,7 @@ _SIM_HAD_DONE_ROI: NormalizedBox = _norm_box(528, 341, 249, 121)
 _SIM_NOT_5C_ROI: NormalizedBox = _norm_box(458, 280, 354, 149)
 _SIM_SKIP_BUFF_ROI: NormalizedBox = _norm_box(471, 573, 358, 136)
 _SIM_END_CENTER_ROI: NormalizedBox = _norm_box(298, 1, 715, 706)
+_SIM_ALREADY_CLEARED_ROI: NormalizedBox = (0.35, 0.68, 0.65, 0.78)
 
 
 class SimulationRoomTask(BaseNikkeTask):
@@ -45,6 +46,21 @@ class SimulationRoomTask(BaseNikkeTask):
         )
         for k, v in self.default_config.items():
             self.config.setdefault(k, v)
+
+    def _set_step(self, step: str) -> None:
+        info_fn = getattr(self, "info_set", None)
+        if callable(info_fn):
+            info_fn("当前步骤", step)
+
+    def _preserve_failure_context(self, why: str, *, overwrite_why: bool = True) -> None:
+        from yes_nk.tasks import problem_report
+
+        frame_getter = getattr(self, "_peek_latest_frame", None)
+        failure_frame = frame_getter() if callable(frame_getter) else None
+        self._failure_frame = failure_frame
+        problem_report.note_leaving_step(self, failure_frame)
+        if overwrite_why or not getattr(self, "_why", ""):
+            self._why = why
 
     def _find_ocr_hit(
         self,
@@ -126,6 +142,7 @@ class SimulationRoomTask(BaseNikkeTask):
 
     def _exit_simroom_to_lobby(self) -> bool:
         """退出模拟室结算/主界面并返回大厅。"""
+        self._set_step("退出模拟室返回大厅")
         if self.click_feature_or_ocr(
             "simroom_exit",
             ["退出", "返回"],
@@ -143,6 +160,7 @@ class SimulationRoomTask(BaseNikkeTask):
 
     def _run_rapid_sim_flow(self) -> bool | None:
         """MaaNikke v2.4.2 5-C 快速模拟闭环；若页面无快速模拟按钮则返回 None 走传统节点兜底。"""
+        self._set_step("模拟室 5-C 快速模拟")
         for _ in range(5):
             self._select_5c()
             if self.has_ocr(_SIM_QUICK_BTN_ROI, ["快速模拟"], name="sim_quick_check"):
@@ -151,6 +169,19 @@ class SimulationRoomTask(BaseNikkeTask):
 
         if not self.has_ocr(_SIM_QUICK_BTN_ROI, ["快速模拟"], name="sim_quick_check"):
             return None
+
+        if self._find_ocr_hit(
+            _SIM_ALREADY_CLEARED_ROI,
+            ["该难度已通关", "重置模拟室后"],
+            name="sim_already_cleared",
+        ):
+            self.log_info("检测到“该难度已通关”，今日模拟室已完成")
+            close_x = self._find_any_popup_close_x()
+            if close_x is not None:
+                self.notify_pressed()
+                self.click_box(close_x)
+                self._wait_step(0.4)
+            return self._exit_simroom_to_lobby()
 
         for attempt in range(3):
             if not self.confirm_click_ocr(
@@ -228,6 +259,7 @@ class SimulationRoomTask(BaseNikkeTask):
 
         max_steps = int(self.config.get("最大节点步数", 16))
         for step in range(max_steps):
+            self._set_step(f"模拟室常规节点推进 {step + 1}/{max_steps}")
             self.watch_frame(self.capture_frame())
             state_hits = self.ocr_in_roi(NikkeROI.SIM_ROOM_STAGES, name="sim_room_state")
             state_text = " ".join(getattr(h, "name", str(h)) for h in state_hits)
@@ -320,11 +352,56 @@ class SimulationRoomTask(BaseNikkeTask):
 
         return self._exit_simroom_to_lobby()
 
+    def _dismiss_cmos_or_season_reset(self) -> bool:
+        """处理进入模拟室时偶发的“> CMOS RESET / 超频新赛季已开始”阻塞弹窗。"""
+        if not self.has_ocr(
+            NikkeROI.POPUP_CENTER_DIALOG,
+            ["CMOS RESET", "CMOS", "INITIALIZE BIOS", "超频新赛季", "超频选项已变更"],
+            name="sim_cmos_reset_check",
+        ):
+            return False
+        if self.click_ocr(
+            ["确认", "确定"],
+            NikkeROI.POPUP_CENTER_DIALOG,
+            wait_after=0.6,
+            name="sim_cmos_reset_confirm",
+        ):
+            self.log_info("已确认关闭模拟室超频新赛季/CMOS RESET 提示弹窗")
+            self.notify_progress()
+            return True
+        close_x = self._find_any_popup_close_x()
+        if close_x is not None:
+            self.notify_pressed()
+            self.click_box(close_x)
+            self._wait_step(0.6)
+            self.notify_progress()
+            return True
+        return False
+
+    def _has_sim_main_entry_controls(self) -> bool:
+        return (
+            self.has_ocr(_SIM_START_BTN_ROI, ["开始模拟"], name="sim_room_entry_check")
+            or self.has_ocr(
+                NikkeROI.BATTLE_START_BTN,
+                ["开始模拟", "继续模拟"],
+                name="sim_room_entry_fallback",
+            )
+            or self._find_ocr_hit(
+                _SIM_TOP_RIGHT_END_ROI,
+                ["模拟结束"],
+                name="sim_residual_check",
+            )
+            is not None
+        )
+
     def run(self) -> bool:
         self.log_info("开始执行：模拟室每日快速通关")
+        self._set_step("返回大厅")
         if not self.ensure_in_lobby():
+            self._preserve_failure_context("无法回到游戏大厅，跳过模拟室", overwrite_why=False)
             return False
 
+        self._set_step("进入方舟")
         in_ark = self.enter_page(
             "ark",
             lambda: self.click_feature_or_ocr(
@@ -343,9 +420,11 @@ class SimulationRoomTask(BaseNikkeTask):
             harmless=True,
         )
         if not in_ark:
+            self._preserve_failure_context("未能进入方舟界面")
             self.back_to_lobby()
             return False
 
+        self._set_step("进入模拟室")
         in_sim = self.enter_page(
             "simulation_room",
             lambda: self.click_feature_or_ocr(
@@ -355,25 +434,30 @@ class SimulationRoomTask(BaseNikkeTask):
                 wait_after=0.4,
             ),
             target_check=lambda _fr: (
-                self.has_ocr(_SIM_START_BTN_ROI, ["开始模拟"], name="sim_room_entry_check")
+                self._has_sim_main_entry_controls()
                 or self.has_ocr(
-                    NikkeROI.BATTLE_START_BTN,
-                    ["开始模拟", "继续模拟"],
-                    name="sim_room_entry_fallback",
+                    NikkeROI.POPUP_CENTER_DIALOG,
+                    ["CMOS RESET", "CMOS", "超频新赛季", "开始超频", "REMAINING REWARDS"],
+                    name="sim_cmos_reset_check",
                 )
-                or self._find_ocr_hit(
-                    _SIM_TOP_RIGHT_END_ROI,
-                    ["模拟结束"],
-                    name="sim_residual_check",
-                )
-                is not None
             ),
             label="进入模拟室",
             harmless=True,
         )
         if not in_sim:
+            self._preserve_failure_context("未能进入模拟室界面")
             self.back_to_lobby()
             return False
+
+        self._set_step("清理模拟室残留与赛季弹窗")
+
+        for _ in range(5):
+            if self._dismiss_cmos_or_season_reset():
+                self._wait_step(0.4)
+                continue
+            if self._has_sim_main_entry_controls():
+                break
+            self._timed_sleep(0.4)
 
         # 处理残留未结算模拟 (simbug)
         if self._find_ocr_hit(_SIM_TOP_RIGHT_END_ROI, ["模拟结束"], name="sim_residual_check"):

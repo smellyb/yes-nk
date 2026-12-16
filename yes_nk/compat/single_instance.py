@@ -24,6 +24,7 @@ ALREADY_OPEN = (
     "如果它卡住了，请先在任务管理器里结束它再重新打开。"
 )
 _handle: int | None = None
+_handle_close: Callable[[int], Any] | None = None
 
 
 def mutex_name(folder: str | None = None) -> str:
@@ -46,16 +47,18 @@ def _close(handle: int) -> None:
     ctypes.windll.kernel32.CloseHandle(ctypes.c_void_p(handle))
 
 
-def release() -> None:
+def release(close: Callable[[int], Any] | None = None) -> None:
     """显式释放已持有的进程互斥锁（主要用于测试清理）。"""
-    global _handle
+    global _handle, _handle_close
     if _handle is not None:
+        closer = (_handle_close or _close) if close is None else close
         try:
-            if sys.platform == "win32":
-                _close(_handle)
+            if closer is not _close or sys.platform == "win32":
+                closer(_handle)
         except Exception:
             pass
         _handle = None
+        _handle_close = None
 
 
 def _try_acquire(
@@ -63,10 +66,11 @@ def _try_acquire(
     close: Callable[[int], Any],
     folder: str | None = None,
 ) -> bool:
-    global _handle
+    global _handle, _handle_close
     handle, error = create(mutex_name(folder))
     if handle and error != ERROR_ALREADY_EXISTS:
         _handle = handle
+        _handle_close = close
         return True
     if handle:
         close(handle)

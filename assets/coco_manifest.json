@@ -1,5 +1,8 @@
 {
-  "base_resolution": [1280, 720],
+  "base_resolution": [
+    1280,
+    720
+  ],
   "aspect_ratio": "16:9",
   "source_repo": "https://github.com/Shinarin/MaaNikke",
   "features": [
@@ -7,744 +10,1825 @@
       "name": "lobby_ark_icon",
       "scene": "大厅主界面方舟",
       "calibrated": true,
-      "roi_norm": [0.61, 0.56, 0.81, 0.80],
-      "ocr_fallback": ["方舟"],
-      "maa_candidates": ["ark.png", "ark", "方舟", "lobby_ark"]
+      "roi_norm": [
+        0.61,
+        0.56,
+        0.81,
+        0.8
+      ],
+      "ocr_fallback": [
+        "方舟"
+      ],
+      "maa_candidates": [
+        "ark.png",
+        "ark",
+        "方舟",
+        "lobby_ark"
+      ]
     },
     {
       "name": "lobby_mail_icon",
       "scene": "大厅右上角邮箱",
       "calibrated": true,
-      "roi_norm": [0.94, 0.005, 0.985, 0.075],
-      "ocr_fallback": ["邮箱", "邮件"],
-      "maa_candidates": ["claimmail/mail.png", "claimmail/mail2.png", "mailbox", "mail", "邮箱"]
+      "roi_norm": [
+        0.94,
+        0.005,
+        0.985,
+        0.075
+      ],
+      "ocr_fallback": [
+        "邮箱",
+        "邮件"
+      ],
+      "maa_candidates": [
+        "claimmail/mail.png",
+        "claimmail/mail2.png",
+        "mailbox",
+        "mail",
+        "邮箱"
+      ]
     },
     {
       "name": "lobby_friend_icon",
       "scene": "大厅右侧好友",
       "calibrated": true,
-      "roi_norm": [0.92, 0.20, 0.995, 0.65],
-      "ocr_fallback": ["好友"],
-      "maa_candidates": ["friendpoints/friend.png", "friend", "好友"]
+      "roi_norm": [
+        0.92,
+        0.2,
+        0.995,
+        0.65
+      ],
+      "ocr_fallback": [
+        "好友"
+      ],
+      "maa_candidates": [
+        "friendpoints/friend.png",
+        "friend",
+        "好友"
+      ]
     },
     {
       "name": "lobby_outpost_defense_btn",
       "scene": "大厅左下前哨基地防御",
       "calibrated": true,
-      "roi_norm": [0.21, 0.79, 0.34, 0.91],
-      "ocr_fallback": ["前哨基地防御", "前哨基地"],
-      "maa_candidates": ["outpostdefense/intooutpostdefense1.png", "outpostdefense/intooutpostdefense1b.png", "outpost_defense", "前哨基地防御"]
+      "roi_norm": [
+        0.225,
+        0.805,
+        0.33,
+        0.89
+      ],
+      "ocr_fallback": [
+        "前哨防御",
+        "前哨",
+        "防御",
+        "LV",
+        "%"
+      ],
+      "maa_candidates": [
+        "outpostdefense/intooutpostdefense1.png",
+        "outpostdefense/intooutpostdefense1b.png",
+        "outpost_defense",
+        "前哨基地防御"
+      ]
     },
     {
       "name": "lobby_outpost_entry",
       "scene": "大厅前哨基地入口",
-      "roi_norm": [0.20, 0.79, 0.34, 0.91],
-      "ocr_fallback": ["前哨基地"],
-      "maa_candidates": ["outpostdefense/intooutpostdefense2.png", "outpostdefense/intooutpostdefense2b.png", "outpost", "前哨基地"]
+      "roi_norm": [
+        0.2,
+        0.79,
+        0.34,
+        0.91
+      ],
+      "ocr_fallback": [
+        "前哨基地"
+      ],
+      "maa_candidates": [
+        "outpostdefense/intooutpostdefense2.png",
+        "outpostdefense/intooutpostdefense2b.png",
+        "outpost",
+        "前哨基地"
+      ]
     },
     {
       "name": "outpost_bulletin_icon",
       "scene": "公告栏派遣入口",
       "calibrated": true,
-      "roi_norm": [0.32, 0.76, 0.41, 0.87],
-      "ocr_fallback": ["公告栏", "派遣"],
-      "maa_candidates": ["dispatchboard/intodispatchboard.png", "bulletin", "dispatch", "公告栏"]
+      "roi_norm": [
+        0.32,
+        0.76,
+        0.41,
+        0.87
+      ],
+      "ocr_fallback": [
+        "公告栏",
+        "派遣"
+      ],
+      "maa_candidates": [
+        "dispatchboard/intodispatchboard.png",
+        "bulletin",
+        "dispatch",
+        "公告栏"
+      ]
     },
     {
       "name": "outpost_loop_room_icon",
       "scene": "前哨基地循环室",
-      "roi_norm": [0.54, 0.80, 0.60, 0.91],
-      "ocr_fallback": ["循环室"],
-      "maa_candidates": ["looproomandsync/looproom.png", "looproom", "循环室"]
+      "roi_norm": [
+        0.54,
+        0.8,
+        0.6,
+        0.91
+      ],
+      "ocr_fallback": [
+        "循环室"
+      ],
+      "maa_candidates": [
+        "looproomandsync/looproom.png",
+        "looproom",
+        "循环室"
+      ]
     },
     {
       "name": "outpost_sync_device_icon",
       "scene": "前哨基地同步器",
-      "roi_norm": [0.36, 0.40, 0.64, 0.70],
-      "ocr_fallback": ["同步器"],
-      "maa_candidates": ["looproomandsync/sync.png", "looproomandsync/sync1.png", "sync", "同步器"]
+      "roi_norm": [
+        0.36,
+        0.4,
+        0.64,
+        0.7
+      ],
+      "ocr_fallback": [
+        "同步器"
+      ],
+      "maa_candidates": [
+        "looproomandsync/sync.png",
+        "looproomandsync/sync1.png",
+        "sync",
+        "同步器"
+      ]
     },
     {
       "name": "lobby_shop_icon",
       "scene": "大厅道具商店入口",
-      "roi_norm": [0.60, 0.56, 0.88, 0.88],
-      "ocr_fallback": ["商店"],
-      "maa_candidates": ["gameshop.png", "freeshopdaily/basicshop.png", "shop", "商店"]
+      "roi_norm": [
+        0.2,
+        0.55,
+        0.43,
+        0.9
+      ],
+      "ocr_fallback": [
+        "商店"
+      ],
+      "maa_candidates": [
+        "gameshop.png",
+        "freeshopdaily/basicshop.png",
+        "shop",
+        "商店"
+      ],
+      "calibrated": true
     },
     {
       "name": "lobby_cash_shop_icon",
       "scene": "大厅付费商店入口",
       "calibrated": true,
-      "roi_norm": [0.21, 0.53, 0.36, 0.69],
-      "ocr_fallback": ["付费商店", "商城"],
-      "maa_candidates": ["payshop/payshop.png", "payshop/basicpack.png", "cash_shop", "付费商店"]
+      "roi_norm": [
+        0.21,
+        0.53,
+        0.36,
+        0.69
+      ],
+      "ocr_fallback": [
+        "付费商店",
+        "商城"
+      ],
+      "maa_candidates": [
+        "payshop/payshop.png",
+        "payshop/basicpack.png",
+        "cash_shop",
+        "付费商店"
+      ]
     },
     {
       "name": "lobby_mission_icon",
       "scene": "大厅右侧任务入口",
-      "roi_norm": [0.91, 0.16, 0.995, 0.56],
-      "ocr_fallback": ["任务"],
-      "maa_candidates": ["dailyrewards/task.png", "mission", "任务"]
+      "roi_norm": [
+        0.91,
+        0.16,
+        0.995,
+        0.56
+      ],
+      "ocr_fallback": [
+        "任务"
+      ],
+      "maa_candidates": [
+        "dailyrewards/task.png",
+        "mission",
+        "任务"
+      ],
+      "calibrated": true
     },
     {
       "name": "lobby_pass_banner",
       "scene": "大厅通行证入口",
-      "roi_norm": [0.86, 0.11, 0.94, 0.23],
-      "ocr_fallback": ["PASS", "通行证", "任务通行证"],
-      "maa_candidates": ["2pass.png", "3pass.png", "3passopen.png", "mission_pass", "通行证"]
+      "roi_norm": [
+        0.86,
+        0.11,
+        0.94,
+        0.23
+      ],
+      "ocr_fallback": [
+        "PASS",
+        "通行证",
+        "任务通行证"
+      ],
+      "maa_candidates": [
+        "2pass.png",
+        "3pass.png",
+        "3passopen.png",
+        "mission_pass",
+        "通行证"
+      ]
     },
     {
       "name": "lobby_recruit_icon",
       "scene": "大厅招募入口",
-      "roi_norm": [0.24, 0.86, 0.76, 0.99],
-      "ocr_fallback": ["招募", "妮姬招募"],
-      "maa_candidates": ["teamrecruit/teamrecruit.png", "recruit", "gacha", "招募"]
+      "roi_norm": [
+        0.24,
+        0.85,
+        0.76,
+        0.995
+      ],
+      "ocr_fallback": [
+        "招募",
+        "妮姬招募"
+      ],
+      "maa_candidates": [
+        "teamrecruit/teamrecruit.png",
+        "recruit",
+        "gacha",
+        "招募"
+      ],
+      "calibrated": true
     },
     {
       "name": "recruit_next_banner_btn",
       "scene": "招募界面切换卡池箭头",
-      "roi_norm": [0.89, 0.37, 0.995, 0.65],
-      "ocr_fallback": [">"],
-      "maa_candidates": ["teamrecruit/recruitswiep.png", "recruit_next", "banner_next"]
+      "roi_norm": [
+        0.89,
+        0.37,
+        0.995,
+        0.65
+      ],
+      "ocr_fallback": [
+        ">"
+      ],
+      "maa_candidates": [
+        "teamrecruit/recruitswiep.png",
+        "recruit_next",
+        "banner_next"
+      ]
     },
     {
       "name": "lobby_nikke_nav",
       "scene": "大厅底部妮姬导航",
       "calibrated": true,
-      "roi_norm": [0.34, 0.85, 0.43, 0.995],
-      "ocr_fallback": ["妮姬"],
-      "maa_candidates": ["inquiryandgift/intonikkes.png", "inquiryandgift/intonikkes2.png", "nikke_nav", "妮姬"]
+      "roi_norm": [
+        0.34,
+        0.85,
+        0.43,
+        0.995
+      ],
+      "ocr_fallback": [
+        "妮姬"
+      ],
+      "maa_candidates": [
+        "inquiryandgift/intonikkes.png",
+        "inquiryandgift/intonikkes2.png",
+        "nikke_nav",
+        "妮姬"
+      ]
     },
     {
       "name": "nikke_advise_entry",
       "scene": "妮姬界面咨询入口",
-      "roi_norm": [0.33, 0.16, 0.56, 0.26],
-      "ocr_fallback": ["咨询"],
-      "maa_candidates": ["inquiryandgift/nikkes.png", "inquiryandgift/comfirminquiry.png", "advise", "咨询"]
+      "roi_norm": [
+        0.33,
+        0.16,
+        0.56,
+        0.26
+      ],
+      "ocr_fallback": [
+        "咨询"
+      ],
+      "maa_candidates": [
+        "inquiryandgift/nikkes.png",
+        "inquiryandgift/comfirminquiry.png",
+        "advise",
+        "咨询"
+      ]
     },
     {
       "name": "equip_slot_head",
       "scene": "妮姬装备栏与强化入口",
-      "roi_norm": [0.50, 0.83, 0.62, 0.995],
-      "ocr_fallback": ["头盔", "装备"],
-      "maa_candidates": ["gearup/itembar.png", "gearup/gearup.png", "equip_head", "装备"]
+      "roi_norm": [
+        0.5,
+        0.83,
+        0.62,
+        0.995
+      ],
+      "ocr_fallback": [
+        "头盔",
+        "装备"
+      ],
+      "maa_candidates": [
+        "gearup/itembar.png",
+        "gearup/gearup.png",
+        "equip_head",
+        "装备"
+      ]
     },
     {
       "name": "lobby_liberation_icon",
       "scene": "更生馆解放完成标志",
-      "roi_norm": [0.18, 0.34, 0.84, 0.86],
-      "ocr_fallback": ["更生馆", "解放"],
-      "maa_candidates": ["gengshengguan/blue_yes.png", "gengshengguan/yellow_yes.png", "liberation", "更生馆"]
+      "roi_norm": [
+        0.18,
+        0.34,
+        0.84,
+        0.86
+      ],
+      "ocr_fallback": [
+        "更生馆",
+        "解放"
+      ],
+      "maa_candidates": [
+        "gengshengguan/blue_yes.png",
+        "gengshengguan/yellow_yes.png",
+        "liberation",
+        "更生馆"
+      ]
     },
     {
       "name": "ark_interception_entry",
       "scene": "方舟拦截战入口",
-      "roi_norm": [0.39, 0.61, 0.53, 0.97],
-      "ocr_fallback": ["拦截战", "异常个体拦截战"],
-      "maa_candidates": ["interception/intointerception.png", "interception", "拦截战"]
+      "roi_norm": [
+        0.39,
+        0.61,
+        0.53,
+        0.97
+      ],
+      "ocr_fallback": [
+        "拦截战",
+        "异常个体拦截战"
+      ],
+      "maa_candidates": [
+        "interception/intointerception.png",
+        "interception",
+        "拦截战"
+      ]
     },
     {
       "name": "ark_sim_room_entry",
       "scene": "方舟模拟室入口",
-      "roi_norm": [0.34, 0.33, 0.47, 0.64],
-      "ocr_fallback": ["模拟室"],
-      "maa_candidates": ["simroom/simroom.png", "simroom/simroom-5C.png", "simulation", "模拟室"]
+      "roi_norm": [
+        0.34,
+        0.33,
+        0.47,
+        0.64
+      ],
+      "ocr_fallback": [
+        "模拟室"
+      ],
+      "maa_candidates": [
+        "simroom/simroom.png",
+        "simroom/simroom-5C.png",
+        "simulation",
+        "模拟室"
+      ]
     },
     {
       "name": "ark_arena_entry",
       "scene": "方舟竞技场入口",
-      "roi_norm": [0.50, 0.41, 0.68, 0.77],
-      "ocr_fallback": ["竞技场"],
-      "maa_candidates": ["arena/intoarena.png", "arena", "竞技场"]
+      "roi_norm": [
+        0.5,
+        0.41,
+        0.68,
+        0.77
+      ],
+      "ocr_fallback": [
+        "竞技场"
+      ],
+      "maa_candidates": [
+        "arena/intoarena.png",
+        "arena",
+        "竞技场"
+      ]
     },
     {
       "name": "ark_tribe_tower_entry",
       "scene": "方舟无限之塔入口",
-      "roi_norm": [0.51, 0.16, 0.63, 0.45],
-      "ocr_fallback": ["无限之塔", "企业塔"],
-      "maa_candidates": ["tower/tower.png", "tribe_tower", "tower", "无限之塔"]
+      "roi_norm": [
+        0.51,
+        0.16,
+        0.63,
+        0.45
+      ],
+      "ocr_fallback": [
+        "无限之塔",
+        "企业塔"
+      ],
+      "maa_candidates": [
+        "tower/tower.png",
+        "tribe_tower",
+        "tower",
+        "无限之塔"
+      ]
     },
     {
       "name": "lobby_coop_banner",
       "scene": "协同作战活动横幅",
-      "roi_norm": [0.005, 0.16, 0.15, 0.54],
-      "ocr_fallback": ["协同作战"],
-      "maa_candidates": ["teambattle/teambattle.png", "teambattle/accept.png", "coop", "协同作战"]
+      "roi_norm": [
+        0.005,
+        0.16,
+        0.15,
+        0.54
+      ],
+      "ocr_fallback": [
+        "协同作战"
+      ],
+      "maa_candidates": [
+        "teambattle/teambattle.png",
+        "teambattle/accept.png",
+        "coop",
+        "协同作战"
+      ]
     },
     {
       "name": "lobby_solo_raid_banner",
       "scene": "单人突击活动横幅",
-      "roi_norm": [0.005, 0.16, 0.15, 0.54],
-      "ocr_fallback": ["单人突击"],
-      "maa_candidates": ["soloraid/soloraid.png", "solo_raid", "单人突击"]
+      "roi_norm": [
+        0.005,
+        0.16,
+        0.15,
+        0.54
+      ],
+      "ocr_fallback": [
+        "单人突击"
+      ],
+      "maa_candidates": [
+        "soloraid/soloraid.png",
+        "solo_raid",
+        "单人突击"
+      ]
     },
     {
       "name": "lobby_union_icon",
       "scene": "大厅联盟入口",
       "calibrated": true,
-      "roi_norm": [0.92, 0.20, 0.995, 0.55],
-      "ocr_fallback": ["联盟", "联盟突袭"],
-      "maa_candidates": ["lianmeng.png", "lianmengzhan/lianmengzhann.png", "union", "联盟"]
+      "roi_norm": [
+        0.92,
+        0.2,
+        0.995,
+        0.55
+      ],
+      "ocr_fallback": [
+        "联盟",
+        "联盟突袭"
+      ],
+      "maa_candidates": [
+        "lianmeng.png",
+        "lianmengzhan/lianmengzhann.png",
+        "union",
+        "联盟"
+      ]
     },
     {
       "name": "lobby_event_banner",
       "scene": "大厅大型活动横幅",
-      "roi_norm": [0.59, 0.59, 0.82, 0.93],
-      "ocr_fallback": ["活动", "剧情活动"],
-      "maa_candidates": ["limitedevent/newflavor/newflavor_into.png", "limitedevent/GoddessFall/GoddessFall.png", "limitedevent/LiecauseRecoil/LiecauseRecoil.png", "story_event", "活动"]
+      "roi_norm": [
+        0.59,
+        0.59,
+        0.82,
+        0.93
+      ],
+      "ocr_fallback": [
+        "活动",
+        "剧情活动"
+      ],
+      "maa_candidates": [
+        "limitedevent/newflavor/newflavor_into.png",
+        "limitedevent/GoddessFall/GoddessFall.png",
+        "limitedevent/LiecauseRecoil/LiecauseRecoil.png",
+        "story_event",
+        "活动"
+      ]
     },
     {
       "name": "popup_close_x",
       "scene": "通用弹窗右上角关闭叉",
-      "roi_norm": [0.55, 0.03, 0.70, 0.26],
-      "ocr_fallback": ["关闭"],
-      "maa_candidates": ["x.png", "x2.png", "close", "cancel_x"]
+      "roi_norm": [
+        0.55,
+        0.03,
+        0.7,
+        0.26
+      ],
+      "ocr_fallback": [
+        "关闭"
+      ],
+      "maa_candidates": [
+        "x.png",
+        "x2.png",
+        "close",
+        "cancel_x"
+      ]
     },
     {
       "name": "popup_notice_icon",
       "scene": "登录公告提示标识",
-      "roi_norm": [0.22, 0.20, 0.78, 0.80],
-      "ocr_fallback": ["公告", "今日不再显示"],
-      "maa_candidates": ["notice.png", "dont_show", "today_no_show"]
+      "roi_norm": [
+        0.22,
+        0.2,
+        0.78,
+        0.8
+      ],
+      "ocr_fallback": [
+        "公告",
+        "今日不再显示"
+      ],
+      "maa_candidates": [
+        "notice.png",
+        "dont_show",
+        "today_no_show"
+      ]
     },
     {
       "name": "popup_dont_show_today",
       "scene": "通用弹窗复选框",
-      "roi_norm": [0.22, 0.24, 0.78, 0.82],
-      "ocr_fallback": ["今日不再显示", "今天不再显示"],
-      "maa_candidates": ["dont_show", "today_no_show", "不再显示"]
+      "roi_norm": [
+        0.22,
+        0.24,
+        0.78,
+        0.82
+      ],
+      "ocr_fallback": [
+        "今日不再显示",
+        "今天不再显示"
+      ],
+      "maa_candidates": [
+        "dont_show",
+        "today_no_show",
+        "不再显示"
+      ]
     },
     {
       "name": "nav_home_btn",
       "scene": "子页面左下返回大厅",
-      "roi_norm": [0.00, 0.89, 0.13, 0.995],
-      "ocr_fallback": ["大厅", "主界面"],
-      "maa_candidates": ["homebutton1.png", "homebutton2.png", "home", "lobby_btn"]
+      "roi_norm": [
+        0.0,
+        0.89,
+        0.13,
+        0.995
+      ],
+      "ocr_fallback": [
+        "大厅",
+        "主界面"
+      ],
+      "maa_candidates": [
+        "homebutton1.png",
+        "homebutton2.png",
+        "home",
+        "lobby_btn"
+      ]
     },
     {
       "name": "nav_back_btn",
       "scene": "子页面返回上级",
-      "roi_norm": [0.00, 0.86, 0.16, 0.995],
-      "ocr_fallback": ["返回"],
-      "maa_candidates": ["back.png", "back2.png", "return", "返回"]
+      "roi_norm": [
+        0.0,
+        0.86,
+        0.16,
+        0.995
+      ],
+      "ocr_fallback": [
+        "返回"
+      ],
+      "maa_candidates": [
+        "back.png",
+        "back2.png",
+        "return",
+        "返回"
+      ]
     },
     {
       "name": "mail_claim_all_btn",
       "scene": "邮箱底部操作栏",
-      "roi_norm": [0.25, 0.78, 0.85, 0.96],
-      "ocr_fallback": ["全部领取", "一键领取"],
-      "maa_candidates": ["mail_claim", "claim_all", "全部领取"]
+      "roi_norm": [
+        0.25,
+        0.78,
+        0.85,
+        0.96
+      ],
+      "ocr_fallback": [
+        "全部领取",
+        "一键领取"
+      ],
+      "maa_candidates": [
+        "mail_claim",
+        "claim_all",
+        "全部领取"
+      ]
     },
     {
       "name": "friend_send_all_btn",
       "scene": "好友界面提示与赠送栏",
-      "roi_norm": [0.43, 0.09, 0.58, 0.16],
-      "ocr_fallback": ["赠送", "一键赠送"],
-      "maa_candidates": ["friendpoints/friendwin.png", "friend_send", "send_point"]
+      "roi_norm": [
+        0.43,
+        0.09,
+        0.58,
+        0.16
+      ],
+      "ocr_fallback": [
+        "赠送",
+        "一键赠送"
+      ],
+      "maa_candidates": [
+        "friendpoints/friendwin.png",
+        "friend_send",
+        "send_point"
+      ]
     },
     {
       "name": "outpost_claim_reward_btn",
       "scene": "前哨基地防御弹窗",
-      "roi_norm": [0.26, 0.66, 0.74, 0.86],
-      "ocr_fallback": ["领取奖励", "领取"],
-      "maa_candidates": ["defense_claim", "领取奖励"]
+      "roi_norm": [
+        0.26,
+        0.66,
+        0.74,
+        0.86
+      ],
+      "ocr_fallback": [
+        "领取奖励",
+        "领取"
+      ],
+      "maa_candidates": [
+        "defense_claim",
+        "领取奖励"
+      ]
     },
     {
       "name": "outpost_wipe_out_btn",
       "scene": "一举歼灭耗钻检测标识",
-      "roi_norm": [0.47, 0.74, 0.63, 0.79],
-      "ocr_fallback": ["一举歼灭"],
-      "maa_candidates": ["outpostdefense/spendzuan.png", "wipe_out", "一举歼灭"]
+      "roi_norm": [
+        0.47,
+        0.74,
+        0.63,
+        0.79
+      ],
+      "ocr_fallback": [
+        "一举歼灭"
+      ],
+      "maa_candidates": [
+        "outpostdefense/spendzuan.png",
+        "wipe_out",
+        "一举歼灭"
+      ]
     },
     {
       "name": "dispatch_claim_all_btn",
       "scene": "公告栏派遣退出与收取",
-      "roi_norm": [0.26, 0.76, 0.76, 0.94],
-      "ocr_fallback": ["全部领取", "全部收取"],
-      "maa_candidates": ["dispatchboard/exitdispatch.png", "dispatch_claim", "全部收取"]
+      "roi_norm": [
+        0.26,
+        0.76,
+        0.76,
+        0.94
+      ],
+      "ocr_fallback": [
+        "全部领取",
+        "全部收取"
+      ],
+      "maa_candidates": [
+        "dispatchboard/exitdispatch.png",
+        "dispatch_claim",
+        "全部收取"
+      ]
     },
     {
       "name": "dispatch_send_all_btn",
       "scene": "公告栏派遣界面",
-      "roi_norm": [0.26, 0.76, 0.76, 0.94],
-      "ocr_fallback": ["全部派遣", "一键派遣"],
-      "maa_candidates": ["dispatchboard/dispatch.png", "dispatch_all", "全部派遣"]
+      "roi_norm": [
+        0.26,
+        0.76,
+        0.76,
+        0.94
+      ],
+      "ocr_fallback": [
+        "全部派遣",
+        "一键派遣"
+      ],
+      "maa_candidates": [
+        "dispatchboard/dispatch.png",
+        "dispatch_all",
+        "全部派遣"
+      ]
     },
     {
       "name": "shop_diamond_icon",
       "scene": "商店货币安全检测（钻石/珠宝）",
-      "roi_norm": [0.05, 0.47, 0.99, 0.91],
-      "ocr_fallback": ["珠宝", "钻石"],
-      "maa_candidates": ["freeshopdaily/gameshopdiamonds.png", "gem", "diamond", "珠宝"]
+      "roi_norm": [
+        0.05,
+        0.47,
+        0.99,
+        0.91
+      ],
+      "ocr_fallback": [
+        "珠宝",
+        "钻石"
+      ],
+      "maa_candidates": [
+        "freeshopdaily/gameshopdiamonds.png",
+        "gem",
+        "diamond",
+        "珠宝"
+      ]
     },
     {
       "name": "shop_free_icon",
       "scene": "商店免费(0钻)商品标识",
-      "roi_norm": [0.46, 0.74, 0.65, 0.92],
-      "ocr_fallback": ["免费"],
-      "maa_candidates": ["freeshopdaily/0zuanpay.png", "free_item", "0zuan"]
+      "roi_norm": [
+        0.46,
+        0.74,
+        0.65,
+        0.92
+      ],
+      "ocr_fallback": [
+        "免费"
+      ],
+      "maa_candidates": [
+        "freeshopdaily/0zuanpay.png",
+        "free_item",
+        "0zuan"
+      ]
     },
     {
       "name": "shop_credit_icon",
       "scene": "商店信用点货币检测",
-      "roi_norm": [0.18, 0.42, 0.82, 0.78],
-      "ocr_fallback": ["信用点"],
-      "maa_candidates": ["limitedevent/limitedevent_credit.png", "credit", "信用点"]
+      "roi_norm": [
+        0.18,
+        0.42,
+        0.82,
+        0.78
+      ],
+      "ocr_fallback": [
+        "信用点"
+      ],
+      "maa_candidates": [
+        "limitedevent/limitedevent_credit.png",
+        "credit",
+        "信用点"
+      ]
     },
     {
       "name": "shop_refresh_btn",
       "scene": "普通商店免费刷新按钮",
-      "roi_norm": [0.17, 0.41, 0.22, 0.49],
-      "ocr_fallback": ["刷新"],
-      "maa_candidates": ["freeshopdaily/freeshoprefresh.png", "shop_refresh", "refresh"]
+      "roi_norm": [
+        0.17,
+        0.41,
+        0.22,
+        0.49
+      ],
+      "ocr_fallback": [
+        "刷新"
+      ],
+      "maa_candidates": [
+        "freeshopdaily/freeshoprefresh.png",
+        "shop_refresh",
+        "refresh"
+      ]
     },
     {
       "name": "shop_arena_tab",
       "scene": "道具商店左侧竞技场商店页签",
-      "roi_norm": [0.00, 0.35, 0.05, 0.86],
-      "ocr_fallback": ["竞技场商店", "竞技场"],
-      "maa_candidates": ["freeshopdaily/arenashop.png", "arena_shop"]
+      "roi_norm": [
+        0.0,
+        0.35,
+        0.05,
+        0.86
+      ],
+      "ocr_fallback": [
+        "竞技场商店",
+        "竞技场"
+      ],
+      "maa_candidates": [
+        "freeshopdaily/arenashop.png",
+        "arena_shop"
+      ]
     },
     {
       "name": "mission_claim_all_btn",
       "scene": "任务面板一键领取",
-      "roi_norm": [0.55, 0.80, 0.88, 0.95],
-      "ocr_fallback": ["全部领取", "一键领取"],
-      "maa_candidates": ["mission_claim", "全部领取"]
+      "roi_norm": [
+        0.55,
+        0.8,
+        0.88,
+        0.95
+      ],
+      "ocr_fallback": [
+        "全部领取",
+        "一键领取"
+      ],
+      "maa_candidates": [
+        "mission_claim",
+        "全部领取"
+      ]
     },
     {
       "name": "ui_red_dot",
       "scene": "通用红点提示",
-      "roi_norm": [0.95, 0.08, 0.995, 0.37],
+      "roi_norm": [
+        0.95,
+        0.08,
+        0.995,
+        0.37
+      ],
       "ocr_fallback": [],
-      "maa_candidates": ["redpoint.png", "redpoint2.png"]
+      "maa_candidates": [
+        "redpoint.png",
+        "redpoint2.png"
+      ]
     },
     {
       "name": "fighting_flag",
       "scene": "战斗中左上角标识",
-      "roi_norm": [0.0, 0.0, 0.0727, 0.0806],
+      "roi_norm": [
+        0.0,
+        0.0,
+        0.0727,
+        0.0806
+      ],
       "ocr_fallback": [],
-      "maa_candidates": ["fighting.png"]
+      "maa_candidates": [
+        "fighting.png"
+      ]
     },
     {
       "name": "pass_2pass",
       "scene": "大厅双通行证图标",
-      "roi_norm": [0.8664, 0.1083, 0.9211, 0.2292],
-      "ocr_fallback": ["PASS", "通行证"],
-      "maa_candidates": ["2pass.png"]
+      "roi_norm": [
+        0.8664,
+        0.1083,
+        0.9211,
+        0.2292
+      ],
+      "ocr_fallback": [
+        "PASS",
+        "通行证"
+      ],
+      "maa_candidates": [
+        "2pass.png"
+      ]
     },
     {
       "name": "pass_3pass",
       "scene": "大厅三通行证折叠图标",
-      "roi_norm": [0.868, 0.125, 0.9188, 0.2181],
-      "ocr_fallback": ["PASS", "通行证"],
-      "maa_candidates": ["3pass.png"]
+      "roi_norm": [
+        0.868,
+        0.125,
+        0.9188,
+        0.2181
+      ],
+      "ocr_fallback": [
+        "PASS",
+        "通行证"
+      ],
+      "maa_candidates": [
+        "3pass.png"
+      ]
     },
     {
       "name": "pass_3passopen",
       "scene": "大厅三通行证展开图标",
-      "roi_norm": [0.8266, 0.125, 0.9227, 0.2264],
-      "ocr_fallback": ["PASS", "通行证"],
-      "maa_candidates": ["3passopen.png"]
+      "roi_norm": [
+        0.8266,
+        0.125,
+        0.9227,
+        0.2264
+      ],
+      "ocr_fallback": [
+        "PASS",
+        "通行证"
+      ],
+      "maa_candidates": [
+        "3passopen.png"
+      ]
     },
     {
       "name": "ui_red_dot2",
       "scene": "通行证与通用红点2",
-      "roi_norm": [0.8945, 0.0972, 0.9984, 0.2042],
+      "roi_norm": [
+        0.8945,
+        0.0972,
+        0.9984,
+        0.2042
+      ],
       "ocr_fallback": [],
-      "maa_candidates": ["redpoint2.png"]
+      "maa_candidates": [
+        "redpoint2.png"
+      ]
     },
     {
       "name": "noteam_btn",
       "scene": "未编队添加妮姬按钮",
-      "roi_norm": [0.35, 0.35, 0.65, 0.65],
-      "ocr_fallback": ["未编队"],
-      "maa_candidates": ["noteam.png"]
+      "roi_norm": [
+        0.35,
+        0.35,
+        0.65,
+        0.65
+      ],
+      "ocr_fallback": [
+        "未编队"
+      ],
+      "maa_candidates": [
+        "noteam.png"
+      ]
     },
     {
       "name": "exchange_btn",
       "scene": "活动兑换入口图标",
-      "roi_norm": [0.6047, 0.7681, 0.7977, 0.9361],
-      "ocr_fallback": ["兑换", "商店"],
-      "maa_candidates": ["exchange.png"]
+      "roi_norm": [
+        0.6047,
+        0.7681,
+        0.7977,
+        0.9361
+      ],
+      "ocr_fallback": [
+        "兑换",
+        "商店"
+      ],
+      "maa_candidates": [
+        "exchange.png"
+      ]
     },
     {
       "name": "shop_soldout",
       "scene": "商店已售罄标识",
-      "roi_norm": [0.0625, 0.5, 0.1391, 0.7],
-      "ocr_fallback": ["售罄", "已售罄"],
-      "maa_candidates": ["payshop/shouqing.png"]
+      "roi_norm": [
+        0.0625,
+        0.5,
+        0.1391,
+        0.7
+      ],
+      "ocr_fallback": [
+        "售罄",
+        "已售罄"
+      ],
+      "maa_candidates": [
+        "payshop/shouqing.png"
+      ]
     },
     {
       "name": "payshop_basicpack",
       "scene": "付费商店普通礼包页签",
-      "roi_norm": [0.0016, 0.1583, 0.2781, 0.2694],
-      "ocr_fallback": ["普通礼包", "基本礼包"],
-      "maa_candidates": ["payshop/basicpack.png"]
+      "roi_norm": [
+        0.0016,
+        0.1583,
+        0.2781,
+        0.2694
+      ],
+      "ocr_fallback": [
+        "普通礼包",
+        "基本礼包"
+      ],
+      "maa_candidates": [
+        "payshop/basicpack.png"
+      ]
     },
     {
       "name": "shop_basic_tab",
       "scene": "道具商店普通商店页签",
-      "roi_norm": [0.0, 0.3528, 0.0453, 0.8597],
-      "ocr_fallback": ["普通商店"],
-      "maa_candidates": ["freeshopdaily/basicshop.png"]
+      "roi_norm": [
+        0.0,
+        0.3528,
+        0.0453,
+        0.8597
+      ],
+      "ocr_fallback": [
+        "普通商店"
+      ],
+      "maa_candidates": [
+        "freeshopdaily/basicshop.png"
+      ]
     },
     {
       "name": "shop_bodytag_tab",
       "scene": "道具商店躯体标签商店页签",
-      "roi_norm": [0.0, 0.3528, 0.0453, 0.8597],
-      "ocr_fallback": ["躯体标签商店"],
-      "maa_candidates": ["freeshopdaily/bodytagshop.png"]
+      "roi_norm": [
+        0.0,
+        0.3528,
+        0.0453,
+        0.8597
+      ],
+      "ocr_fallback": [
+        "躯体标签商店"
+      ],
+      "maa_candidates": [
+        "freeshopdaily/bodytagshop.png"
+      ]
     },
     {
       "name": "shop_scrap_tab",
       "scene": "道具商店废铁商店页签",
-      "roi_norm": [0.0, 0.3528, 0.0453, 0.8597],
-      "ocr_fallback": ["废铁商店"],
-      "maa_candidates": ["freeshopdaily/scrapshop.png"]
+      "roi_norm": [
+        0.0,
+        0.3528,
+        0.0453,
+        0.8597
+      ],
+      "ocr_fallback": [
+        "废铁商店"
+      ],
+      "maa_candidates": [
+        "freeshopdaily/scrapshop.png"
+      ]
     },
     {
       "name": "shop_0zuanpay_btn",
       "scene": "商店零钻购买确认按钮",
-      "roi_norm": [0.4672, 0.7486, 0.6453, 0.9194],
-      "ocr_fallback": ["购买", "免费"],
-      "maa_candidates": ["freeshopdaily/0zuanpay.png"]
+      "roi_norm": [
+        0.4672,
+        0.7486,
+        0.6453,
+        0.9194
+      ],
+      "ocr_fallback": [
+        "购买",
+        "免费"
+      ],
+      "maa_candidates": [
+        "freeshopdaily/0zuanpay.png"
+      ]
     },
     {
       "name": "shop_code_feng",
       "scene": "竞技场商店风代码手册",
-      "roi_norm": [0.0406, 0.425, 0.9992, 0.925],
-      "ocr_fallback": ["风压"],
-      "maa_candidates": ["freeshopdaily/fengcode.png"]
+      "roi_norm": [
+        0.0406,
+        0.425,
+        0.9992,
+        0.925
+      ],
+      "ocr_fallback": [
+        "风压"
+      ],
+      "maa_candidates": [
+        "freeshopdaily/fengcode.png"
+      ]
     },
     {
       "name": "shop_code_huo",
       "scene": "竞技场商店火代码手册",
-      "roi_norm": [0.0406, 0.425, 0.9992, 0.925],
-      "ocr_fallback": ["燃烧"],
-      "maa_candidates": ["freeshopdaily/huocode.png"]
+      "roi_norm": [
+        0.0406,
+        0.425,
+        0.9992,
+        0.925
+      ],
+      "ocr_fallback": [
+        "燃烧"
+      ],
+      "maa_candidates": [
+        "freeshopdaily/huocode.png"
+      ]
     },
     {
       "name": "shop_code_dian",
       "scene": "竞技场商店电代码手册",
-      "roi_norm": [0.0406, 0.425, 0.9992, 0.925],
-      "ocr_fallback": ["电击"],
-      "maa_candidates": ["freeshopdaily/diancode.png"]
+      "roi_norm": [
+        0.0406,
+        0.425,
+        0.9992,
+        0.925
+      ],
+      "ocr_fallback": [
+        "电击"
+      ],
+      "maa_candidates": [
+        "freeshopdaily/diancode.png"
+      ]
     },
     {
       "name": "shop_code_wu",
       "scene": "竞技场商店物代码手册",
-      "roi_norm": [0.0406, 0.425, 0.9992, 0.925],
-      "ocr_fallback": ["铁甲"],
-      "maa_candidates": ["freeshopdaily/wucode.png"]
+      "roi_norm": [
+        0.0406,
+        0.425,
+        0.9992,
+        0.925
+      ],
+      "ocr_fallback": [
+        "铁甲"
+      ],
+      "maa_candidates": [
+        "freeshopdaily/wucode.png"
+      ]
     },
     {
       "name": "shop_code_shui",
       "scene": "竞技场商店水代码手册",
-      "roi_norm": [0.0406, 0.425, 0.9992, 0.925],
-      "ocr_fallback": ["水冷"],
-      "maa_candidates": ["freeshopdaily/shuicode.png"]
+      "roi_norm": [
+        0.0406,
+        0.425,
+        0.9992,
+        0.925
+      ],
+      "ocr_fallback": [
+        "水冷"
+      ],
+      "maa_candidates": [
+        "freeshopdaily/shuicode.png"
+      ]
     },
     {
       "name": "shop_codebook",
       "scene": "竞技场商店通用代码手册",
-      "roi_norm": [0.0406, 0.425, 0.9992, 0.925],
-      "ocr_fallback": ["代码手册"],
-      "maa_candidates": ["freeshopdaily/codebook.png"]
+      "roi_norm": [
+        0.0406,
+        0.425,
+        0.9992,
+        0.925
+      ],
+      "ocr_fallback": [
+        "代码手册"
+      ],
+      "maa_candidates": [
+        "freeshopdaily/codebook.png"
+      ]
     },
     {
       "name": "shop_copgearforge",
       "scene": "竞技场商店企业装备锻造箱",
-      "roi_norm": [0.0406, 0.425, 0.9992, 0.925],
-      "ocr_fallback": ["锻造"],
-      "maa_candidates": ["freeshopdaily/copgearforge.png"]
+      "roi_norm": [
+        0.0406,
+        0.425,
+        0.9992,
+        0.925
+      ],
+      "ocr_fallback": [
+        "锻造"
+      ],
+      "maa_candidates": [
+        "freeshopdaily/copgearforge.png"
+      ]
     },
     {
       "name": "shop_scrap_diamond",
       "scene": "废铁商店珠宝道具",
-      "roi_norm": [0.0508, 0.4736, 0.9977, 0.9097],
-      "ocr_fallback": ["珠宝"],
-      "maa_candidates": ["freeshopdaily/gameshopdiamonds.png"]
+      "roi_norm": [
+        0.0508,
+        0.4736,
+        0.9977,
+        0.9097
+      ],
+      "ocr_fallback": [
+        "珠宝"
+      ],
+      "maa_candidates": [
+        "freeshopdaily/gameshopdiamonds.png"
+      ]
     },
     {
       "name": "shop_scrap_redeyes1h",
       "scene": "废铁商店1小时芯尘盒",
-      "roi_norm": [0.0508, 0.4736, 0.9977, 0.9097],
-      "ocr_fallback": ["芯尘", "1H"],
-      "maa_candidates": ["freeshopdaily/redeyes1h.png"]
+      "roi_norm": [
+        0.0508,
+        0.4736,
+        0.9977,
+        0.9097
+      ],
+      "ocr_fallback": [
+        "芯尘",
+        "1H"
+      ],
+      "maa_candidates": [
+        "freeshopdaily/redeyes1h.png"
+      ]
     },
     {
       "name": "shop_scrap_redeyes2h",
       "scene": "废铁商店2小时芯尘盒",
-      "roi_norm": [0.0508, 0.4736, 0.9977, 0.9097],
-      "ocr_fallback": ["芯尘", "2H"],
-      "maa_candidates": ["freeshopdaily/redeyes2h.png"]
+      "roi_norm": [
+        0.0508,
+        0.4736,
+        0.9977,
+        0.9097
+      ],
+      "ocr_fallback": [
+        "芯尘",
+        "2H"
+      ],
+      "maa_candidates": [
+        "freeshopdaily/redeyes2h.png"
+      ]
     },
     {
       "name": "outpost_spendzuan",
       "scene": "一举歼灭耗钻图标",
-      "roi_norm": [0.475, 0.7458, 0.6234, 0.7861],
-      "ocr_fallback": ["一举歼灭"],
-      "maa_candidates": ["outpostdefense/spendzuan.png"]
+      "roi_norm": [
+        0.475,
+        0.7458,
+        0.6234,
+        0.7861
+      ],
+      "ocr_fallback": [
+        "一举歼灭"
+      ],
+      "maa_candidates": [
+        "outpostdefense/spendzuan.png"
+      ]
     },
     {
       "name": "gearup_confirm",
       "scene": "装备升级确认按钮",
-      "roi_norm": [0.5, 0.72, 0.64, 0.86],
-      "ocr_fallback": ["强化", "升级"],
-      "maa_candidates": ["gearup/gearup.png"]
+      "roi_norm": [
+        0.5,
+        0.72,
+        0.64,
+        0.86
+      ],
+      "ocr_fallback": [
+        "强化",
+        "升级"
+      ],
+      "maa_candidates": [
+        "gearup/gearup.png"
+      ]
     },
     {
       "name": "gearup_itembar",
       "scene": "大厅底部物品栏入口",
-      "roi_norm": [0.5016, 0.8347, 0.6109, 0.9931],
-      "ocr_fallback": ["物品栏"],
-      "maa_candidates": ["gearup/itembar.png"]
+      "roi_norm": [
+        0.5016,
+        0.8347,
+        0.6109,
+        0.9931
+      ],
+      "ocr_fallback": [
+        "物品栏"
+      ],
+      "maa_candidates": [
+        "gearup/itembar.png"
+      ]
     },
     {
       "name": "sync_box_off",
       "scene": "同步器未勾选时间盒子复选框",
-      "roi_norm": [0.5938, 0.5528, 0.625, 0.5861],
+      "roi_norm": [
+        0.5938,
+        0.5528,
+        0.625,
+        0.5861
+      ],
       "ocr_fallback": [],
-      "maa_candidates": ["looproomandsync/sync1.png"]
+      "maa_candidates": [
+        "looproomandsync/sync1.png"
+      ]
     },
     {
       "name": "sync_box_on",
       "scene": "同步器已勾选时间盒子复选框",
-      "roi_norm": [0.5938, 0.5528, 0.625, 0.5861],
+      "roi_norm": [
+        0.5938,
+        0.5528,
+        0.625,
+        0.5861
+      ],
       "ocr_fallback": [],
-      "maa_candidates": ["looproomandsync/sync2.png"]
+      "maa_candidates": [
+        "looproomandsync/sync2.png"
+      ]
     },
     {
       "name": "liberation_yes_purple",
       "scene": "更生馆紫色完成标识",
-      "roi_norm": [0.18, 0.34, 0.84, 0.86],
-      "ocr_fallback": ["完成"],
-      "maa_candidates": ["gengshengguan/zise_yes.png"]
+      "roi_norm": [
+        0.18,
+        0.34,
+        0.84,
+        0.86
+      ],
+      "ocr_fallback": [
+        "完成"
+      ],
+      "maa_candidates": [
+        "gengshengguan/zise_yes.png"
+      ]
     },
     {
       "name": "liberation_yes_yellow",
       "scene": "更生馆黄色完成标识",
-      "roi_norm": [0.18, 0.34, 0.84, 0.86],
-      "ocr_fallback": ["完成"],
-      "maa_candidates": ["gengshengguan/yellow_yes.png"]
+      "roi_norm": [
+        0.18,
+        0.34,
+        0.84,
+        0.86
+      ],
+      "ocr_fallback": [
+        "完成"
+      ],
+      "maa_candidates": [
+        "gengshengguan/yellow_yes.png"
+      ]
     },
     {
       "name": "liberation_yes_blue",
       "scene": "更生馆蓝色完成标识",
-      "roi_norm": [0.18, 0.34, 0.84, 0.86],
-      "ocr_fallback": ["完成"],
-      "maa_candidates": ["gengshengguan/blue_yes.png"]
+      "roi_norm": [
+        0.18,
+        0.34,
+        0.84,
+        0.86
+      ],
+      "ocr_fallback": [
+        "完成"
+      ],
+      "maa_candidates": [
+        "gengshengguan/blue_yes.png"
+      ]
     },
     {
       "name": "advise_confirm_batch",
       "scene": "批量咨询确认按钮",
-      "roi_norm": [0.4867, 0.5042, 0.6625, 0.7181],
-      "ocr_fallback": ["确认"],
-      "maa_candidates": ["inquiryandgift/comfirminquiry.png"]
+      "roi_norm": [
+        0.4867,
+        0.5042,
+        0.6625,
+        0.7181
+      ],
+      "ocr_fallback": [
+        "确认"
+      ],
+      "maa_candidates": [
+        "inquiryandgift/comfirminquiry.png"
+      ]
     },
     {
       "name": "advise_gift_btn",
       "scene": "妮姬咨询送礼按钮",
-      "roi_norm": [0.55, 0.74, 0.78, 0.92],
-      "ocr_fallback": ["送礼"],
-      "maa_candidates": ["inquiryandgift/gift.png"]
+      "roi_norm": [
+        0.55,
+        0.74,
+        0.78,
+        0.92
+      ],
+      "ocr_fallback": [
+        "送礼"
+      ],
+      "maa_candidates": [
+        "inquiryandgift/gift.png"
+      ]
     },
     {
       "name": "advise_gift_send",
       "scene": "送礼与同步增强确认图标",
-      "roi_norm": [0.5, 0.73, 0.64, 0.82],
-      "ocr_fallback": ["赠送", "开始增强"],
-      "maa_candidates": ["inquiryandgift/sendgift.png"]
+      "roi_norm": [
+        0.5,
+        0.73,
+        0.64,
+        0.82
+      ],
+      "ocr_fallback": [
+        "赠送",
+        "开始增强"
+      ],
+      "maa_candidates": [
+        "inquiryandgift/sendgift.png"
+      ]
     },
     {
       "name": "advise_basicgift1",
       "scene": "通用好感礼物1",
-      "roi_norm": [0.37, 0.47, 0.44, 0.58],
+      "roi_norm": [
+        0.37,
+        0.47,
+        0.44,
+        0.58
+      ],
       "ocr_fallback": [],
-      "maa_candidates": ["inquiryandgift/basicgift1.png"]
+      "maa_candidates": [
+        "inquiryandgift/basicgift1.png"
+      ]
     },
     {
       "name": "advise_basicgift2",
       "scene": "通用好感礼物2",
-      "roi_norm": [0.46, 0.47, 0.53, 0.58],
+      "roi_norm": [
+        0.46,
+        0.47,
+        0.53,
+        0.58
+      ],
       "ocr_fallback": [],
-      "maa_candidates": ["inquiryandgift/basicgift2.png"]
+      "maa_candidates": [
+        "inquiryandgift/basicgift2.png"
+      ]
     },
     {
       "name": "advise_basicgift3",
       "scene": "通用好感礼物3",
-      "roi_norm": [0.55, 0.47, 0.62, 0.58],
+      "roi_norm": [
+        0.55,
+        0.47,
+        0.62,
+        0.58
+      ],
       "ocr_fallback": [],
-      "maa_candidates": ["inquiryandgift/basicgift3.png"]
+      "maa_candidates": [
+        "inquiryandgift/basicgift3.png"
+      ]
     },
     {
       "name": "teamrecruit_start",
       "scene": "社交点数单次招募按钮",
-      "roi_norm": [0.3563, 0.7708, 0.5047, 0.8681],
-      "ocr_fallback": ["招募1次", "单次招募"],
-      "maa_candidates": ["teamrecruit/teamrecruitstart.png"]
+      "roi_norm": [
+        0.3563,
+        0.7708,
+        0.5047,
+        0.8681
+      ],
+      "ocr_fallback": [
+        "招募1次",
+        "单次招募"
+      ],
+      "maa_candidates": [
+        "teamrecruit/teamrecruitstart.png"
+      ]
     },
     {
       "name": "simroom_5c",
       "scene": "模拟室5-C难度选项",
-      "roi_norm": [0.5297, 0.3625, 0.6711, 0.7403],
-      "ocr_fallback": ["5-C"],
-      "maa_candidates": ["simroom/simroom-5C.png"]
+      "roi_norm": [
+        0.5297,
+        0.3625,
+        0.6711,
+        0.7403
+      ],
+      "ocr_fallback": [
+        "5-C"
+      ],
+      "maa_candidates": [
+        "simroom/simroom-5C.png"
+      ]
     },
     {
       "name": "simroom_exit",
       "scene": "模拟室退出按钮",
-      "roi_norm": [0.0, 0.86, 0.16, 0.995],
-      "ocr_fallback": ["返回"],
-      "maa_candidates": ["simroom/exitsimroom.png"]
+      "roi_norm": [
+        0.0,
+        0.86,
+        0.16,
+        0.995
+      ],
+      "ocr_fallback": [
+        "返回"
+      ],
+      "maa_candidates": [
+        "simroom/exitsimroom.png"
+      ]
     },
     {
       "name": "teambattle_accept",
       "scene": "协同作战匹配接受按钮",
-      "roi_norm": [0.5148, 0.6472, 0.6148, 0.6931],
-      "ocr_fallback": ["接受"],
-      "maa_candidates": ["teambattle/accept.png"]
+      "roi_norm": [
+        0.5148,
+        0.6472,
+        0.6148,
+        0.6931
+      ],
+      "ocr_fallback": [
+        "接受"
+      ],
+      "maa_candidates": [
+        "teambattle/accept.png"
+      ]
     },
     {
       "name": "soloraid_event_end",
       "scene": "单人突击活动结束标识",
-      "roi_norm": [0.27, 0.15, 0.75, 0.85],
-      "ocr_fallback": ["最终排名", "RAID RESULT"],
-      "maa_candidates": ["soloraid/soloraid_event_end.png"]
+      "roi_norm": [
+        0.27,
+        0.15,
+        0.75,
+        0.85
+      ],
+      "ocr_fallback": [
+        "最终排名",
+        "RAID RESULT"
+      ],
+      "maa_candidates": [
+        "soloraid/soloraid_event_end.png"
+      ]
     },
     {
       "name": "rebelroad_banner",
       "scene": "反叛之路活动横幅",
-      "roi_norm": [0.0, 0.1597, 0.1648, 0.5264],
-      "ocr_fallback": ["反叛之路"],
-      "maa_candidates": ["limitedevent/rebelroad/rebelroad.png"]
+      "roi_norm": [
+        0.0,
+        0.1597,
+        0.1648,
+        0.5264
+      ],
+      "ocr_fallback": [
+        "反叛之路"
+      ],
+      "maa_candidates": [
+        "limitedevent/rebelroad/rebelroad.png"
+      ]
     },
     {
       "name": "event_basicticket",
       "scene": "活动商店普通招募券",
-      "roi_norm": [0.18, 0.38, 0.84, 0.82],
+      "roi_norm": [
+        0.18,
+        0.38,
+        0.84,
+        0.82
+      ],
       "ocr_fallback": [],
-      "maa_candidates": ["limitedevent/basicticket.png"]
+      "maa_candidates": [
+        "limitedevent/basicticket.png"
+      ]
     },
     {
       "name": "event_premiumticket",
       "scene": "活动商店高级招募券",
-      "roi_norm": [0.18, 0.38, 0.84, 0.82],
+      "roi_norm": [
+        0.18,
+        0.38,
+        0.84,
+        0.82
+      ],
       "ocr_fallback": [],
-      "maa_candidates": ["limitedevent/premiumticket.png"]
+      "maa_candidates": [
+        "limitedevent/premiumticket.png"
+      ]
     },
     {
       "name": "event_redeyes",
       "scene": "活动商店芯尘",
-      "roi_norm": [0.18, 0.38, 0.84, 0.82],
+      "roi_norm": [
+        0.18,
+        0.38,
+        0.84,
+        0.82
+      ],
       "ocr_fallback": [],
-      "maa_candidates": ["limitedevent/redeyes.png"]
+      "maa_candidates": [
+        "limitedevent/redeyes.png"
+      ]
     },
     {
       "name": "event_redeyesbox2h",
       "scene": "活动商店2小时芯尘盒",
-      "roi_norm": [0.18, 0.38, 0.84, 0.82],
+      "roi_norm": [
+        0.18,
+        0.38,
+        0.84,
+        0.82
+      ],
       "ocr_fallback": [],
-      "maa_candidates": ["limitedevent/redeyesbox2h.png"]
+      "maa_candidates": [
+        "limitedevent/redeyesbox2h.png"
+      ]
     },
     {
       "name": "event_credit",
       "scene": "活动商店信用点",
-      "roi_norm": [0.18, 0.38, 0.84, 0.82],
-      "ocr_fallback": ["信用点"],
-      "maa_candidates": ["limitedevent/limitedevent_credit.png"]
+      "roi_norm": [
+        0.18,
+        0.38,
+        0.84,
+        0.82
+      ],
+      "ocr_fallback": [
+        "信用点"
+      ],
+      "maa_candidates": [
+        "limitedevent/limitedevent_credit.png"
+      ]
     },
     {
       "name": "event_exchange",
       "scene": "剧情活动大厅左下兑换入口",
-      "roi_norm": [0.7063, 0.8056, 0.8094, 0.9417],
-      "ocr_fallback": ["活动", "剧情活动"],
-      "maa_candidates": ["limitedevent/eventsexchange.png"]
+      "roi_norm": [
+        0.7063,
+        0.8056,
+        0.8094,
+        0.9417
+      ],
+      "ocr_fallback": [
+        "活动",
+        "剧情活动"
+      ],
+      "maa_candidates": [
+        "limitedevent/eventsexchange.png"
+      ]
     },
     {
       "name": "event_mission_green",
       "scene": "剧情活动绿底任务按钮",
-      "roi_norm": [0.85, 0.1, 0.99, 0.35],
-      "ocr_fallback": ["任务"],
-      "maa_candidates": ["limitedevent/eventsmissionbuttom_greenbg.png"]
+      "roi_norm": [
+        0.85,
+        0.1,
+        0.99,
+        0.35
+      ],
+      "ocr_fallback": [
+        "任务"
+      ],
+      "maa_candidates": [
+        "limitedevent/eventsmissionbuttom_greenbg.png"
+      ]
     },
     {
       "name": "goddessfall_into",
       "scene": "GoddessFall活动入口横幅",
-      "roi_norm": [0.5953, 0.5917, 0.8211, 0.9292],
-      "ocr_fallback": ["剧情活动", "EVENT"],
-      "maa_candidates": ["limitedevent/GoddessFall/GoddessFall.png"]
+      "roi_norm": [
+        0.5953,
+        0.5917,
+        0.8211,
+        0.9292
+      ],
+      "ocr_fallback": [
+        "剧情活动",
+        "EVENT"
+      ],
+      "maa_candidates": [
+        "limitedevent/GoddessFall/GoddessFall.png"
+      ]
     },
     {
       "name": "goddessfall_mission",
       "scene": "GoddessFall活动任务图标",
-      "roi_norm": [0.9227, 0.1236, 0.9992, 0.3014],
-      "ocr_fallback": ["任务"],
-      "maa_candidates": ["limitedevent/GoddessFall/GoddessFall_mission.png"]
+      "roi_norm": [
+        0.9227,
+        0.1236,
+        0.9992,
+        0.3014
+      ],
+      "ocr_fallback": [
+        "任务"
+      ],
+      "maa_candidates": [
+        "limitedevent/GoddessFall/GoddessFall_mission.png"
+      ]
     },
     {
       "name": "goddessfall_story1_into",
       "scene": "GoddessFall Story1入口",
-      "roi_norm": [0.2984, 0.0278, 0.6977, 0.9944],
-      "ocr_fallback": ["STORY I", "Enter"],
-      "maa_candidates": ["limitedevent/GoddessFall/GoddessFall_story1_into.png"]
+      "roi_norm": [
+        0.2984,
+        0.0278,
+        0.6977,
+        0.9944
+      ],
+      "ocr_fallback": [
+        "STORY I",
+        "Enter"
+      ],
+      "maa_candidates": [
+        "limitedevent/GoddessFall/GoddessFall_story1_into.png"
+      ]
     },
     {
       "name": "goddessfall_hard_into",
       "scene": "GoddessFall Hard入口",
-      "roi_norm": [0.2984, 0.0278, 0.6977, 0.9944],
-      "ocr_fallback": ["HARD", "Hard"],
-      "maa_candidates": ["limitedevent/GoddessFall/GoddessFall_hard_into.png"]
+      "roi_norm": [
+        0.2984,
+        0.0278,
+        0.6977,
+        0.9944
+      ],
+      "ocr_fallback": [
+        "HARD",
+        "Hard"
+      ],
+      "maa_candidates": [
+        "limitedevent/GoddessFall/GoddessFall_hard_into.png"
+      ]
     },
     {
       "name": "goddessfall_story2_into",
       "scene": "GoddessFall Story2入口",
-      "roi_norm": [0.2984, 0.0278, 0.6977, 0.9944],
-      "ocr_fallback": ["STORY II", "Enter"],
-      "maa_candidates": ["limitedevent/GoddessFall/GoddessFall_story2_into.png"]
+      "roi_norm": [
+        0.2984,
+        0.0278,
+        0.6977,
+        0.9944
+      ],
+      "ocr_fallback": [
+        "STORY II",
+        "Enter"
+      ],
+      "maa_candidates": [
+        "limitedevent/GoddessFall/GoddessFall_story2_into.png"
+      ]
     },
     {
       "name": "goddessfall_story1_replace",
       "scene": "GoddessFall Story1重复刷取关卡",
-      "roi_norm": [0.2984, 0.0278, 0.6977, 0.9944],
-      "ocr_fallback": ["1-11"],
-      "maa_candidates": ["limitedevent/GoddessFall/GoddessFall_story1_replace.png"]
+      "roi_norm": [
+        0.2984,
+        0.0278,
+        0.6977,
+        0.9944
+      ],
+      "ocr_fallback": [
+        "1-11"
+      ],
+      "maa_candidates": [
+        "limitedevent/GoddessFall/GoddessFall_story1_replace.png"
+      ]
     },
     {
       "name": "goddessfall_story2_replace",
       "scene": "GoddessFall Story2重复刷取关卡",
-      "roi_norm": [0.2984, 0.0278, 0.6977, 0.9944],
-      "ocr_fallback": ["2-11"],
-      "maa_candidates": ["limitedevent/GoddessFall/GoddessFall_story2_replace.png"]
+      "roi_norm": [
+        0.2984,
+        0.0278,
+        0.6977,
+        0.9944
+      ],
+      "ocr_fallback": [
+        "2-11"
+      ],
+      "maa_candidates": [
+        "limitedevent/GoddessFall/GoddessFall_story2_replace.png"
+      ]
     },
     {
       "name": "goddessfall_story2_hard_replace",
       "scene": "GoddessFall Story2 Hard重复刷取关卡",
-      "roi_norm": [0.2984, 0.0278, 0.6977, 0.9944],
-      "ocr_fallback": ["2-11", "HARD"],
-      "maa_candidates": ["limitedevent/GoddessFall/GoddessFall_story2_hard_replace.png"]
+      "roi_norm": [
+        0.2984,
+        0.0278,
+        0.6977,
+        0.9944
+      ],
+      "ocr_fallback": [
+        "2-11",
+        "HARD"
+      ],
+      "maa_candidates": [
+        "limitedevent/GoddessFall/GoddessFall_story2_hard_replace.png"
+      ]
     },
     {
       "name": "goddessfall_story1_accessdenied",
       "scene": "GoddessFall Story1未解锁标识",
-      "roi_norm": [0.3156, 0.1778, 0.6898, 0.9639],
-      "ocr_fallback": ["Access Denied"],
-      "maa_candidates": ["limitedevent/GoddessFall/GoddessFall_story1_accessdenied.png"]
+      "roi_norm": [
+        0.3156,
+        0.1778,
+        0.6898,
+        0.9639
+      ],
+      "ocr_fallback": [
+        "Access Denied"
+      ],
+      "maa_candidates": [
+        "limitedevent/GoddessFall/GoddessFall_story1_accessdenied.png"
+      ]
     },
     {
       "name": "goddessfall_story2_accessdenied",
       "scene": "GoddessFall Story2未解锁标识",
-      "roi_norm": [0.3156, 0.1778, 0.6898, 0.9639],
-      "ocr_fallback": ["Access Denied"],
-      "maa_candidates": ["limitedevent/GoddessFall/GoddessFall_story2_accessdenied.png"]
+      "roi_norm": [
+        0.3156,
+        0.1778,
+        0.6898,
+        0.9639
+      ],
+      "ocr_fallback": [
+        "Access Denied"
+      ],
+      "maa_candidates": [
+        "limitedevent/GoddessFall/GoddessFall_story2_accessdenied.png"
+      ]
     },
     {
       "name": "lianmengzhannoopen",
       "scene": "联盟突袭未开启锁标识",
-      "roi_norm": [0.4625, 0.7972, 0.5336, 0.8514],
-      "ocr_fallback": ["未开启", "联盟突袭"],
-      "maa_candidates": ["lianmengzhan/lianmengzhannoopen.png"]
+      "roi_norm": [
+        0.4625,
+        0.7972,
+        0.5336,
+        0.8514
+      ],
+      "ocr_fallback": [
+        "未开启",
+        "联盟突袭"
+      ],
+      "maa_candidates": [
+        "lianmengzhan/lianmengzhannoopen.png"
+      ]
     }
   ]
 }

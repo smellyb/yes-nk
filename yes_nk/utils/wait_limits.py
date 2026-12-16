@@ -158,6 +158,25 @@ def is_loading_dark(frame: Any) -> bool:
         return False
 
 
+def is_loading_splash(frame: Any) -> bool:
+    """识别纯白/浅灰/纯黑厂牌Logo过场画面（如 TETRA LINE / MISSILIS / 模拟室立方体），排除纯色测试空帧。"""
+    try:
+        small = _thumb(frame)
+        if small is None:
+            return False
+        import numpy as np
+
+        ptp = float(small.max() - small.min())
+        if ptp < 20.0:
+            return False
+        std = float(small.std())
+        med = float(np.median(small))
+        flat = float((np.abs(small - med) <= 10.0).mean())
+        return std <= 18.0 and flat >= 0.94
+    except (AttributeError, TypeError, IndexError, ValueError):
+        return False
+
+
 _loading_reader: Callable[[Any], str] | None = None
 
 

@@ -27,8 +27,24 @@ class EquipmentUpgradeTask(BaseNikkeTask):
         self.name = "装备升级（日常 1 次）"
         self.description = "从大厅进入物品栏装备页，使用低阶强化素材升级 1 次未满级装备以完成每日活跃任务。"
 
+    def _set_step(self, step: str) -> None:
+        info_fn = getattr(self, "info_set", None)
+        if callable(info_fn):
+            info_fn("当前步骤", step)
+
+    def _preserve_failure_context(self, why: str, *, overwrite_why: bool = True) -> None:
+        from yes_nk.tasks import problem_report
+
+        frame_getter = getattr(self, "_peek_latest_frame", None)
+        failure_frame = frame_getter() if callable(frame_getter) else None
+        self._failure_frame = failure_frame
+        problem_report.note_leaving_step(self, failure_frame)
+        if overwrite_why or not getattr(self, "_why", ""):
+            self._why = why
+
     def _fallback_nikke_equip_upgrade(self) -> bool:
         """兜底路径：通过妮姬详情页进入装备槽位完成升级。"""
+        self._set_step("经妮姬详情兜底升级装备")
         in_nikke = self.enter_page(
             "nikke",
             lambda: self.click_feature_or_ocr(
@@ -122,9 +138,12 @@ class EquipmentUpgradeTask(BaseNikkeTask):
 
     def run(self) -> bool:
         self.log_info("开始执行：装备升级（日常 1 次）")
+        self._set_step("返回大厅")
         if not self.ensure_in_lobby():
+            self._preserve_failure_context("无法回到游戏大厅，跳过装备升级", overwrite_why=False)
             return False
 
+        self._set_step("进入物品栏")
         in_inventory = self.enter_page(
             "inventory",
             lambda: self.click_feature_or_ocr(
@@ -144,10 +163,13 @@ class EquipmentUpgradeTask(BaseNikkeTask):
         if not in_inventory:
             self._log_warn("未通过物品栏进入库存页，尝试妮姬详情兜底路径")
             if not self._fallback_nikke_equip_upgrade():
+                self._preserve_failure_context("未能通过物品栏或妮姬详情进入装备界面")
                 self.back_to_lobby()
                 return False
+            self._set_step("返回大厅")
             return self.back_to_lobby()
 
+        self._set_step("切换装备标签页")
         self.nikke_scene.mark("equipment_upgrade")
         if not self.confirm_click_ocr(
             "切换装备标签页",
@@ -158,8 +180,11 @@ class EquipmentUpgradeTask(BaseNikkeTask):
             name="gear_tab",
         ):
             self.log_info("未在物品栏检测到装备标签页")
+            self._preserve_failure_context("未在物品栏检测到装备标签页")
             self.back_to_lobby()
             return False
+
+        self._set_step("选择装备并执行强化")
 
         # 若默认未选中可升级装备，点击首个装备槽位（[72, 169, 40, 43]）
         for _ in range(2):
@@ -210,4 +235,5 @@ class EquipmentUpgradeTask(BaseNikkeTask):
         else:
             self.log_info("装备页未检测到可升级装备，直接返回大厅")
 
+        self._set_step("返回大厅")
         return self.back_to_lobby()

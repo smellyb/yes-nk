@@ -130,6 +130,21 @@ class CoopOperationTask(BaseNikkeTask):
         for k, v in self.default_config.items():
             self.config.setdefault(k, v)
 
+    def _set_step(self, step: str) -> None:
+        info_fn = getattr(self, "info_set", None)
+        if callable(info_fn):
+            info_fn("当前步骤", step)
+
+    def _preserve_failure_context(self, why: str, *, overwrite_why: bool = True) -> None:
+        from yes_nk.tasks import problem_report
+
+        frame_getter = getattr(self, "_peek_latest_frame", None)
+        failure_frame = frame_getter() if callable(frame_getter) else None
+        self._failure_frame = failure_frame
+        problem_report.note_leaving_step(self, failure_frame)
+        if overwrite_why or not getattr(self, "_why", ""):
+            self._why = why
+
     def _check_daily_limit_reached(self) -> bool:
         """检测“已超出每日游戏奖励次数”弹窗，存在则点击“取消”并退出。"""
         if not self.has_ocr(
@@ -217,10 +232,14 @@ class CoopOperationTask(BaseNikkeTask):
         )
 
     def run(self) -> bool:
+        self._done_already_note = ""
         self.log_info("开始执行：协同作战自动匹配")
+        self._set_step("返回大厅")
         if not self.ensure_in_lobby():
+            self._preserve_failure_context("无法回到游戏大厅，跳过协同作战", overwrite_why=False)
             return False
 
+        self._set_step("进入协同作战")
         entered = self.enter_page(
             "coop",
             lambda: _click_left_banner_with_expand(
@@ -248,16 +267,21 @@ class CoopOperationTask(BaseNikkeTask):
         )
         if not entered:
             self.log_info("当前未检测到开放中的协同作战活动，已自动跳过")
+            self._done_already_note = "当前协同作战未开放，已跳过"
             self.back_to_lobby()
             return True
 
         runs = max(1, int(self.config.get("每日匹配次数", 3)))
         diff = str(self.config.get("目标难度", "普通"))
         match_timeout = float(self.config.get("匹配等待超时(秒)", 60.0))
+        completed_runs = 0
 
         for idx in range(runs):
+            self._set_step(f"协同作战匹配 {idx + 1}/{runs}")
             self.watch_frame(self.capture_frame())
             if self._check_daily_limit_reached():
+                if completed_runs == 0:
+                    self._done_already_note = "协同作战今日奖励次数已用尽，已跳过"
                 break
 
             matched_start = self.confirm_click_ocr(
@@ -281,6 +305,8 @@ class CoopOperationTask(BaseNikkeTask):
                 break
 
             if self._check_daily_limit_reached():
+                if completed_runs == 0:
+                    self._done_already_note = "协同作战今日奖励次数已用尽，已跳过"
                 break
 
             if self.has_ocr(
@@ -320,6 +346,8 @@ class CoopOperationTask(BaseNikkeTask):
                 )
 
             if self._check_daily_limit_reached():
+                if completed_runs == 0:
+                    self._done_already_note = "协同作战今日奖励次数已用尽，已跳过"
                 break
 
             if not self._wait_and_accept_match(match_timeout):
@@ -330,6 +358,7 @@ class CoopOperationTask(BaseNikkeTask):
                 self.log_info("协同作战房间未能完成准备，退出")
                 break
 
+            self._set_step(f"协同作战战斗 {idx + 1}/{runs}")
             self.wait_battle_result(
                 f"协同作战第 {idx + 1} 场结算",
                 max_battle_seconds=240.0,
@@ -351,8 +380,10 @@ class CoopOperationTask(BaseNikkeTask):
                 name="coop_exit_result",
             )
             self.dismiss_popups_until_clear(max_rounds=2)
+            completed_runs += 1
             self.log_info(f"协同作战完成第 {idx + 1}/{runs} 场")
 
+        self._set_step("返回大厅")
         return self.back_to_lobby()
 
 
@@ -367,6 +398,21 @@ class SoloRaidTask(BaseNikkeTask):
         self.description = "检测单人突击赛季入口，优先使用“快速战斗”耗尽每日 3 次挑战券；未解锁时自动手动通关并切换可用编队。"
         self.default_config.update({"每日最大扫荡次数": 3})
         self.config.setdefault("每日最大扫荡次数", 3)
+
+    def _set_step(self, step: str) -> None:
+        info_fn = getattr(self, "info_set", None)
+        if callable(info_fn):
+            info_fn("当前步骤", step)
+
+    def _preserve_failure_context(self, why: str, *, overwrite_why: bool = True) -> None:
+        from yes_nk.tasks import problem_report
+
+        frame_getter = getattr(self, "_peek_latest_frame", None)
+        failure_frame = frame_getter() if callable(frame_getter) else None
+        self._failure_frame = failure_frame
+        problem_report.note_leaving_step(self, failure_frame)
+        if overwrite_why or not getattr(self, "_why", ""):
+            self._why = why
 
     def _is_season_ended(self) -> bool:
         """检测单人突击结束横幅或最终排名结算弹窗，若出现则关闭并退出。"""
@@ -524,10 +570,14 @@ class SoloRaidTask(BaseNikkeTask):
         return True
 
     def run(self) -> bool:
+        self._done_already_note = ""
         self.log_info("开始执行：单人突击每日快速战斗")
+        self._set_step("返回大厅")
         if not self.ensure_in_lobby():
+            self._preserve_failure_context("无法回到游戏大厅，跳过单人突击", overwrite_why=False)
             return False
 
+        self._set_step("进入单人突击")
         entered = self.enter_page(
             "solo_raid",
             lambda: _click_left_banner_with_expand(
@@ -561,16 +611,22 @@ class SoloRaidTask(BaseNikkeTask):
         )
         if not entered:
             self.log_info("当前非单人突击开放期，已跳过")
+            self._done_already_note = "当前非单人突击开放期，已跳过"
             self.back_to_lobby()
             return True
 
         if self._is_season_ended():
+            self._done_already_note = "单人突击赛季已结束或处于结算期，已跳过"
             return self.back_to_lobby()
 
         runs = max(1, int(self.config.get("每日最大扫荡次数", 3)))
+        completed_runs = 0
         for idx in range(runs):
+            self._set_step(f"单人突击扫荡 {idx + 1}/{runs}")
             self.watch_frame(self.capture_frame())
             if self._is_season_ended():
+                if completed_runs == 0:
+                    self._done_already_note = "单人突击赛季已结束或处于结算期，已跳过"
                 break
             self._handle_enemy_defeated()
 
@@ -584,6 +640,8 @@ class SoloRaidTask(BaseNikkeTask):
             ):
                 if self._is_no_times_or_settling():
                     self.log_info("单人突击已超过进入次数或处于最终结算，结束")
+                    if completed_runs == 0:
+                        self._done_already_note = "单人突击今日次数已用尽或处于结算期，已跳过"
                     break
 
                 if self.has_ocr(
@@ -604,6 +662,7 @@ class SoloRaidTask(BaseNikkeTask):
                         wait_after=0.8,
                         name="soloraid_intofight2",
                     ):
+                        self._set_step(f"单人突击快速战斗 {idx + 1}/{runs}")
                         self.wait_battle_result(
                             f"单人突击快速战斗结算 ({idx + 1}/{runs})",
                             max_battle_seconds=120.0,
@@ -618,6 +677,7 @@ class SoloRaidTask(BaseNikkeTask):
                             name="soloraid_finish_comfirm",
                         )
                         self.dismiss_popups_until_clear(max_rounds=2)
+                        completed_runs += 1
                         self.log_info(f"单人突击快速战斗完成 ({idx + 1}/{runs})")
                         break
                     break
@@ -630,12 +690,16 @@ class SoloRaidTask(BaseNikkeTask):
                     self.dismiss_popups_until_clear(max_rounds=1)
                     if not self._run_manual_challenge(idx):
                         break
+                    completed_runs += 1
                     continue
                 break
 
+            self._set_step(f"单人突击手动挑战 {idx + 1}/{runs}")
             if not self._run_manual_challenge(idx):
                 break
+            completed_runs += 1
 
+        self._set_step("返回大厅")
         return self.back_to_lobby()
 
 
@@ -650,6 +714,21 @@ class UnionRaidTask(BaseNikkeTask):
         self.description = "进入联盟 -> 联盟突袭，自动领取上轮结算奖励并轮换可用编队完成每日联盟突袭出刀。"
         self.default_config.update({"每日出刀次数": 3})
         self.config.setdefault("每日出刀次数", 3)
+
+    def _set_step(self, step: str) -> None:
+        info_fn = getattr(self, "info_set", None)
+        if callable(info_fn):
+            info_fn("当前步骤", step)
+
+    def _preserve_failure_context(self, why: str, *, overwrite_why: bool = True) -> None:
+        from yes_nk.tasks import problem_report
+
+        frame_getter = getattr(self, "_peek_latest_frame", None)
+        failure_frame = frame_getter() if callable(frame_getter) else None
+        self._failure_frame = failure_frame
+        problem_report.note_leaving_step(self, failure_frame)
+        if overwrite_why or not getattr(self, "_why", ""):
+            self._why = why
 
     def _check_union_unavailable(self) -> bool:
         """检测未开启 / 结算中 / 已结束 / 预计开始等无需出刀的状态。"""
@@ -729,10 +808,14 @@ class UnionRaidTask(BaseNikkeTask):
         return False
 
     def run(self) -> bool:
+        self._done_already_note = ""
         self.log_info("开始执行：联盟突袭 (Beta)")
+        self._set_step("返回大厅")
         if not self.ensure_in_lobby():
+            self._preserve_failure_context("无法回到游戏大厅，跳过联盟突袭", overwrite_why=False)
             return False
 
+        self._set_step("进入联盟界面")
         in_union = self.enter_page(
             "union",
             lambda: (
@@ -763,12 +846,16 @@ class UnionRaidTask(BaseNikkeTask):
         )
         if not in_union:
             self.log_info("未定位到联盟入口")
+            self._preserve_failure_context("未定位到联盟入口或未能进入联盟界面")
             self.back_to_lobby()
             return False
 
         if self._check_union_unavailable():
+            self._done_already_note = "当前联盟突袭未开启或处于结算期，已跳过"
+            self._set_step("返回大厅")
             return self.back_to_lobby()
 
+        self._set_step("进入联盟突袭")
         in_raid = self.enter_page(
             "union_raid",
             lambda: (
@@ -817,19 +904,26 @@ class UnionRaidTask(BaseNikkeTask):
         )
         if not in_raid:
             self.log_info("当前未处于联盟突袭开放期，已跳过")
+            self._done_already_note = "当前未处于联盟突袭开放期，已跳过"
             self.back_to_lobby()
             return True
 
         if self._check_union_unavailable():
+            self._done_already_note = "当前联盟突袭未开启或处于结算期，已跳过"
             return self.back_to_lobby()
 
+        self._set_step("领取联盟突袭结算奖励")
         self._claim_union_rewards_if_present()
 
         runs = max(1, int(self.config.get("每日出刀次数", 3)))
+        completed_runs = 0
         boss_cx, boss_cy = _box_center(UNION_BOSS_CLICK_ROI)
         for idx in range(runs):
+            self._set_step(f"联盟突袭出刀 {idx + 1}/{runs}")
             self.watch_frame(self.capture_frame())
             if self._check_union_unavailable():
+                if completed_runs == 0:
+                    self._done_already_note = "当前联盟突袭未开启或处于结算期，已跳过"
                 break
 
             self.notify_pressed()
@@ -839,6 +933,8 @@ class UnionRaidTask(BaseNikkeTask):
             self._check_boss_kill_rewards()
             if self.has_ocr(NikkeROI.FULL_CENTER, ["已超过", "预计开始"], name="union_limit_check"):
                 self.log_info("联盟突袭今日出刀次数已用尽或尚未开始，退出")
+                if completed_runs == 0:
+                    self._done_already_note = "联盟突袭今日出刀次数已用尽或尚未开始，已跳过"
                 break
 
             if self._team_unavailable() and not self._cycle_available_team():
@@ -867,6 +963,8 @@ class UnionRaidTask(BaseNikkeTask):
 
             if self.has_ocr(NikkeROI.FULL_CENTER, ["已超过", "预计开始"], name="union_post_limit"):
                 self.log_info("联盟突袭已超过挑战次数或未开启，返回大厅")
+                if completed_runs == 0:
+                    self._done_already_note = "联盟突袭已超过挑战次数或未开启，已跳过"
                 break
 
             if self._team_unavailable():
@@ -882,6 +980,7 @@ class UnionRaidTask(BaseNikkeTask):
                 ):
                     break
 
+            self._set_step(f"联盟突袭战斗 {idx + 1}/{runs}")
             self.wait_battle_result(
                 f"联盟突袭第 {idx + 1} 刀结算",
                 max_battle_seconds=200.0,
@@ -896,6 +995,8 @@ class UnionRaidTask(BaseNikkeTask):
                 name="union_fight_finish",
             )
             self.dismiss_popups_until_clear(max_rounds=2)
+            completed_runs += 1
             self.log_info(f"联盟突袭出刀完成 ({idx + 1}/{runs})")
 
+        self._set_step("返回大厅")
         return self.back_to_lobby()

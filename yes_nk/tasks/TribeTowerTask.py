@@ -35,6 +35,14 @@ _TOWER_DEFEAT_ROI: NormalizedBox = _norm_box(461, 198, 358, 122)
 _TOWER_FAILED_BACK_ROI: NormalizedBox = _norm_box(8, 605, 159, 109)
 _TOWER_NO_CHANCE_ROI: NormalizedBox = _norm_box(484, 324, 311, 71)
 _TOWER_FLASHSALE_ROI: NormalizedBox = _norm_box(328, 22, 584, 682)
+_TOWER_SELECT_PAGE_ROI: NormalizedBox = (0.34, 0.14, 0.66, 0.89)
+_TOWER_COP_COLUMN_XS: dict[str, tuple[float, float]] = {
+    "极乐净土": (0.355, 0.427),
+    "米西利斯": (0.427, 0.499),
+    "泰特拉": (0.499, 0.571),
+    "朝圣者": (0.571, 0.644),
+    "超标准": (0.571, 0.644),
+}
 
 
 class TribeTowerTask(BaseNikkeTask):
@@ -61,6 +69,21 @@ class TribeTowerTask(BaseNikkeTask):
         for k, v in self.default_config.items():
             self.config.setdefault(k, v)
 
+    def _set_step(self, step: str) -> None:
+        info_fn = getattr(self, "info_set", None)
+        if callable(info_fn):
+            info_fn("当前步骤", step)
+
+    def _preserve_failure_context(self, why: str, *, overwrite_why: bool = True) -> None:
+        from yes_nk.tasks import problem_report
+
+        frame_getter = getattr(self, "_peek_latest_frame", None)
+        failure_frame = frame_getter() if callable(frame_getter) else None
+        self._failure_frame = failure_frame
+        problem_report.note_leaving_step(self, failure_frame)
+        if overwrite_why or not getattr(self, "_why", ""):
+            self._why = why
+
     def _find_ocr_hit(
         self,
         box: NormalizedBox,
@@ -77,6 +100,42 @@ class TribeTowerTask(BaseNikkeTask):
     @staticmethod
     def _box_center(box: NormalizedBox) -> tuple[float, float]:
         return ((box[0] + box[2]) / 2.0, (box[1] + box[3]) / 2.0)
+
+    def _has_real_frame(self) -> bool:
+        frame = self._peek_latest_frame()
+        try:
+            import numpy as _np
+
+            return (
+                isinstance(frame, _np.ndarray)
+                and frame.ndim >= 3
+                and frame.shape[0] >= 200
+                and frame.shape[1] >= 300
+                and float(frame.std()) >= 5.0
+            )
+        except Exception:
+            return False
+
+    def _is_tower_select_screen(self) -> bool:
+        return self.has_ocr(
+            _TOWER_SELECT_PAGE_ROI,
+            ["可选择任意一座塔进入", "正常开启", "目前无法进入"],
+            name="tower_select_screen_check",
+        )
+
+    def _is_corporate_column_closed(self, tower_name: str) -> bool:
+        if not self._has_real_frame():
+            return False
+        col = _TOWER_COP_COLUMN_XS.get(tower_name)
+        if col is None:
+            return False
+        x1, x2 = col
+        closed_tokens = ("关闭", "目前无法进入", "未开启", "0/3")
+        if self._find_ocr_hit((x1, 0.51, x2, 0.58), closed_tokens, name="tower_col_header_closed"):
+            return True
+        if self._find_ocr_hit((x1, 0.81, x2, 0.89), closed_tokens, name="tower_col_footer_closed"):
+            return True
+        return False
 
     def _click_norm_box(self, box: NormalizedBox, wait_after: float = 0.5) -> None:
         cx, cy = self._box_center(box)
@@ -228,6 +287,7 @@ class TribeTowerTask(BaseNikkeTask):
             return "closed"
 
         for idx in range(max(1, max_runs)):
+            self._set_step(f"{tower_label} 战斗 {idx + 1}/{max_runs}")
             self.watch_frame(self.capture_frame())
             self._dismiss_flash_sale()
 
@@ -239,16 +299,35 @@ class TribeTowerTask(BaseNikkeTask):
                 self.log_info(f"{tower_label} 已达今日挑战次数上限")
                 return "limit"
 
-            # 若已在塔图页但尚未点开关卡弹窗，则点塔节点展开“进入战斗”
-            if not (
-                self.has_ocr(_TOWER_INTO_FIGHT_ROI, ["进入战斗"], name="tower_fight_btn_check")
-                or self.has_ocr(
-                    NikkeROI.BATTLE_START_BTN,
-                    ["进入战斗", "开始战斗"],
-                    name="tower_stage_check",
-                )
-            ):
-                self._click_norm_box(_TOWER_UNLIMIT_NODE_BOX, wait_after=0.5)
+            # 若已在塔图页但尚未点开关卡弹窗，先重试点塔层节点展开“进入战斗”
+            for _open_try in range(3):
+                if (
+                    self.has_ocr(_TOWER_INTO_FIGHT_ROI, ["进入战斗"], name="tower_fight_btn_check")
+                    or self.has_ocr(
+                        NikkeROI.BATTLE_START_BTN,
+                        ["进入战斗", "开始战斗"],
+                        name="tower_stage_check",
+                    )
+                ):
+                    break
+                if not self.click_ocr(
+                    ["层"],
+                    (0.34, 0.28, 0.62, 0.60),
+                    wait_after=0.8,
+                    name="tower_floor_node_click",
+                ):
+                    self._click_norm_box(_TOWER_UNLIMIT_NODE_BOX, wait_after=0.8)
+                self.watch_frame(self.capture_frame())
+                if (
+                    self.has_ocr(_TOWER_INTO_FIGHT_ROI, ["进入战斗"], name="tower_fight_btn_check")
+                    or self.has_ocr(
+                        NikkeROI.BATTLE_START_BTN,
+                        ["进入战斗", "开始战斗"],
+                        name="tower_stage_check",
+                    )
+                    or self.has_ocr(_TOWER_CLEAR_LINEUP_ROI, ["通关阵容"], name="tower_lineup_open")
+                ):
+                    break
 
             if not (
                 self.confirm_click_ocr(
@@ -293,6 +372,7 @@ class TribeTowerTask(BaseNikkeTask):
         return "done"
 
     def _run_unlimited_tower(self) -> None:
+        self._set_step("推进无限之塔")
         runs = max(1, int(self.config.get("无限之塔爬塔次数", 1)))
         entered = self.enter_page(
             "tower_unlimited",
@@ -319,6 +399,10 @@ class TribeTowerTask(BaseNikkeTask):
         if not entered:
             return
 
+        if self._has_real_frame():
+            self._timed_sleep(1.0)
+            self.watch_frame(self.capture_frame())
+
         if not self.has_ocr(
             NikkeROI.BATTLE_START_BTN,
             ["进入战斗", "开始战斗"],
@@ -336,6 +420,11 @@ class TribeTowerTask(BaseNikkeTask):
         max_runs = int(self.config.get("单塔最大尝试次数", 3)) if full_clear else 1
 
         for tower_name in towers:
+            self._set_step(f"推进企业塔：{tower_name}")
+            if self._is_corporate_column_closed(tower_name):
+                self.log_info(f"企业塔[{tower_name}] 当前关闭或次数为0，跳过")
+                continue
+
             keywords, card_box = _TOWER_COP_CARDS.get(
                 tower_name,
                 ((tower_name,), NikkeROI.TOWER_LIST_AREA),
@@ -358,6 +447,21 @@ class TribeTowerTask(BaseNikkeTask):
                 self.log_info(f"企业塔[{tower_name}] 显示未开启，跳过")
                 continue
 
+            if self._has_real_frame():
+                entered_cop = False
+                deadline = self._now() + 2.5
+                while True:
+                    if not self._is_tower_select_screen():
+                        entered_cop = True
+                        break
+                    if self._now() >= deadline:
+                        break
+                    self._timed_sleep(0.35)
+                    self.watch_frame(self.capture_frame())
+                if not entered_cop:
+                    self.log_info(f"企业塔[{tower_name}] 点击后仍停留在选塔界面，跳过")
+                    continue
+
             self.log_info(f"已进入企业塔：{tower_name}")
             status = self._run_tower_battles(tower_name, max_runs)
             self._exit_to_tower_select()
@@ -370,9 +474,12 @@ class TribeTowerTask(BaseNikkeTask):
 
     def run(self) -> bool:
         self.log_info("开始执行：无限之塔（主塔与企业塔每日推进）")
+        self._set_step("返回大厅")
         if not self.ensure_in_lobby():
+            self._preserve_failure_context("无法回到游戏大厅，跳过无限之塔", overwrite_why=False)
             return False
 
+        self._set_step("进入方舟")
         in_ark = self.enter_page(
             "ark",
             lambda: self.click_feature_or_ocr(
@@ -391,9 +498,11 @@ class TribeTowerTask(BaseNikkeTask):
             harmless=True,
         )
         if not in_ark:
+            self._preserve_failure_context("未能进入方舟界面")
             self.back_to_lobby()
             return False
 
+        self._set_step("进入无限之塔选择页")
         in_tower_list = self.enter_page(
             "tribe_tower",
             lambda: self.click_feature_or_ocr(
@@ -418,6 +527,7 @@ class TribeTowerTask(BaseNikkeTask):
             harmless=True,
         )
         if not in_tower_list:
+            self._preserve_failure_context("未能进入无限之塔选择页")
             self.back_to_lobby()
             return False
 
@@ -427,4 +537,5 @@ class TribeTowerTask(BaseNikkeTask):
         if self.config.get("挑战企业塔", True):
             self._run_corporate_towers()
 
+        self._set_step("返回大厅")
         return self.back_to_lobby()

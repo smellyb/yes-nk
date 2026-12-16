@@ -9,12 +9,13 @@
 
 from __future__ import annotations
 
+import contextlib
 import ctypes
 import logging
 import sys
 import threading
 import time
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 
 CLONE_DOWN_SECONDS = 0.08
 CLONE_AFTER_UP_SECONDS = 0.06
@@ -167,6 +168,26 @@ def _in_clone() -> bool:
         return False
 
 
+@contextlib.contextmanager
+def _tool_pressing(*, borrow: bool = False) -> Iterator[None]:
+    """标记工具正在操作鼠标/短暂抢前台，避免 takeover / mouse_guard 误判为玩家介入。"""
+    try:
+        from yes_nk.utils import mouse_guard
+    except Exception:
+        mouse_guard = None  # type: ignore[assignment]
+    if mouse_guard is not None:
+        mouse_guard.tool_pressing(True)
+        if borrow:
+            mouse_guard.borrow_start()
+    try:
+        yield
+    finally:
+        if mouse_guard is not None:
+            if borrow:
+                mouse_guard.borrow_stop()
+            mouse_guard.tool_pressing(False)
+
+
 def _makelong(low: int, high: int) -> int:
     if win32api is not None:
         return int(win32api.MAKELONG(int(low), int(high)))
@@ -232,7 +253,7 @@ class NikkeInteraction(PostMessageInteraction):
         steps: int = 12,
     ) -> None:
         """按住左键滑动并确保异常时也能释放左键、还原鼠标指针。"""
-        with self._input_lock:
+        with self._input_lock, _tool_pressing():
             old = GetCursorPos()
             held: tuple[int, int] | None = None
             wm_move = _msg_const("WM_MOUSEMOVE", WM_MOUSEMOVE)
@@ -300,7 +321,7 @@ class NikkeInteraction(PostMessageInteraction):
         key: str = "left",
     ) -> None:
         _ = name
-        with self._input_lock:
+        with self._input_lock, _tool_pressing():
             self.try_activate()
             if x < 0:
                 x, y = round(self.capture.width * 0.5), round(self.capture.height * 0.5)
@@ -313,7 +334,12 @@ class NikkeInteraction(PostMessageInteraction):
                 SetCursorPos((abs_x, abs_y))
                 time.sleep(0.025)
 
-            click_pos = _makelong(x, y)
+            if hasattr(self, "update_mouse_pos") and getattr(self, "hwnd_window", None) is not None:
+                click_pos = self.update_mouse_pos(x, y, True)
+                self.post(_msg_const("WM_MOUSEMOVE", WM_MOUSEMOVE), 0, click_pos)
+                time.sleep(0.01)
+            else:
+                click_pos = _makelong(x, y)
             if key == "left":
                 btn_down = _msg_const("WM_LBUTTONDOWN", WM_LBUTTONDOWN)
                 btn_mk = _msg_const("MK_LBUTTON", MK_LBUTTON)
@@ -410,11 +436,12 @@ class NikkeInteraction(PostMessageInteraction):
     def _restore_cursor(self) -> None:
         if _in_clone() or self.cursor_position is None:
             return
-        time.sleep(0.025)
-        try:
-            SetCursorPos(self.cursor_position)
-        except Exception as exc:
-            logger.error("restore cursor exception", exc)
+        with _tool_pressing():
+            time.sleep(0.025)
+            try:
+                SetCursorPos(self.cursor_position)
+            except Exception as exc:
+                logger.error("restore cursor exception", exc)
 
     def block_input(self) -> None:
         if self.user32 is not None:
@@ -534,7 +561,7 @@ class NikkeInteraction(PostMessageInteraction):
 
     def send_seize_key(self, vk: int, down_time: float = ESC_HOLD_SECONDS) -> bool:
         """对齐 MaaNikke Seize 通道：瞬时拉游戏到前台 -> SendInput 真按键 -> 切回原前台窗口。"""
-        with self._input_lock:
+        with self._input_lock, _tool_pressing(borrow=True):
             target_hwnd, top_hwnd, base_hwnd = self._live_game_hwnds()
             if target_hwnd <= 0:
                 return False
@@ -565,7 +592,8 @@ class NikkeInteraction(PostMessageInteraction):
 
     def send_foreground_esc(self, down_time: float = ESC_HOLD_SECONDS) -> bool:
         """向真实游戏窗口发送带扫描码的真实 ESC（后台时瞬时切换前台，发完即切回原窗口）。"""
-        return self.send_seize_key(VK_ESCAPE, down_time=down_time)
+        with _tool_pressing(borrow=True):
+            return self.send_seize_key(VK_ESCAPE, down_time=down_time)
 
     def send_key(self, key: str, down_time: float = 0.02, *args: Any, **kwargs: Any) -> Any:
         """国服 NIKKE 会忽略 PostMessage ESC；实机环境统一走瞬时前台 Seize(SendInput) ESC，无头/mock 保留父类行为。"""

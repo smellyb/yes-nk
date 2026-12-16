@@ -9,7 +9,7 @@ import {
   Monitor,
   ShieldCheck,
 } from 'lucide-react';
-import { DesktopCloneSettings, RunMode } from '../types';
+import { DesktopCloneSettings, PostRunCloneAction, RunMode } from '../types';
 import {
   buildLaunchCommand,
   evaluateClientGeometry,
@@ -376,6 +376,83 @@ export default function DesktopClonePanel({
                   className="w-4 h-4 accent-[var(--yes-primary)]"
                 />
               </label>
+
+              <label className="flex items-center justify-between gap-3 py-1 cursor-pointer">
+                <span className="text-[13px] text-[var(--yes-ink)]">
+                  设置「最小化到托盘」(tray_minimize)
+                </span>
+                <input
+                  type="checkbox"
+                  checked={desktopClone.tray_minimize}
+                  onChange={(e) =>
+                    onChange({
+                      ...desktopClone,
+                      tray_minimize: e.target.checked,
+                      switch_hotkey: e.target.checked ? 'Minimize / Tray' : desktopClone.switch_hotkey,
+                    })
+                  }
+                  className="w-4 h-4 accent-[var(--yes-primary)]"
+                />
+              </label>
+
+              <label className="flex items-center justify-between gap-3 py-1 cursor-pointer">
+                <span className="text-[13px] text-[var(--yes-ink)]">
+                  分身内启动 Explorer 任务栏
+                </span>
+                <input
+                  type="checkbox"
+                  checked={desktopClone.launch_explorer_in_clone}
+                  onChange={(e) =>
+                    onChange({ ...desktopClone, launch_explorer_in_clone: e.target.checked })
+                  }
+                  className="w-4 h-4 accent-[var(--yes-primary)]"
+                />
+              </label>
+
+              <div className="space-y-1.5 pt-1">
+                <div className="text-xs text-[var(--yes-ink3)]">跑完分身处理（结束分身 / 搬回桌面）</div>
+                <div className="grid grid-cols-3 gap-1.5 p-1 rounded-xl bg-[var(--yes-inset)]">
+                  {(
+                    [
+                      { value: 'keep', label: '保持分身' },
+                      { value: 'end', label: '结束分身' },
+                      { value: 'move', label: '搬回桌面' },
+                    ] as { value: PostRunCloneAction; label: string }[]
+                  ).map((opt) => {
+                    const selected = desktopClone.post_run_clone_action === opt.value;
+                    return (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        onClick={() =>
+                          onChange({ ...desktopClone, post_run_clone_action: opt.value })
+                        }
+                        className={`h-7 px-2 rounded-lg text-xs transition-colors cursor-pointer ${
+                          selected
+                            ? 'bg-[var(--yes-raised)] text-[var(--yes-primary)] font-medium shadow-xs'
+                            : 'text-[var(--yes-ink2)] hover:text-[var(--yes-ink)]'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="space-y-1">
+                <label htmlFor="clone-game-exe" className="text-xs text-[var(--yes-ink3)]">
+                  「搬回桌面」游戏 / 启动器路径 (game_exe_path)
+                </label>
+                <input
+                  id="clone-game-exe"
+                  type="text"
+                  placeholder="留空自动探测 WeGame / nikke.exe"
+                  value={desktopClone.game_exe_path}
+                  onChange={(e) => onChange({ ...desktopClone, game_exe_path: e.target.value })}
+                  className="w-full h-9 px-3 text-xs font-mono rounded-xl bg-[var(--yes-inset)] text-[var(--yes-ink)] border border-[var(--yes-line2)]"
+                />
+              </div>
             </div>
 
             <div className="pt-3 border-t border-[var(--yes-line)] space-y-1.5">

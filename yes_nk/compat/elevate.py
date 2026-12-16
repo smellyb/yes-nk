@@ -47,3 +47,45 @@ def relaunch_as_admin() -> bool:
         return (result or 0) > 32
     except Exception:
         return False
+
+
+_warned = {"done": False}
+
+
+def allow_game_start_in_clone(start_controller=None, in_clone=None, log=None) -> None:
+    """ok-script refuses to open the PC game without Administrator and asks
+    for a restart (a dialog and a Windows confirmation nobody answers in the
+    clone).  In the clone it opens the game anyway, at the tool's own level."""
+    if start_controller is None:
+        from importlib import import_module
+
+        start_controller = import_module("ok.core.start_controller")
+    original = start_controller.is_admin
+    if getattr(original, "_clone_allowed", False):
+        return
+    in_clone = in_clone or _in_clone
+
+    def is_admin():
+        if original():
+            return True
+        if not in_clone():
+            return False
+        if not _warned["done"]:
+            _warned["done"] = True
+            text = (
+                "clone: the tool runs without Administrator here, opening the game "
+                "without it (same level as the tool, so input still works)"
+            )
+            if log is not None:
+                log(text)
+            else:
+                try:
+                    from ok import Logger
+
+                    Logger.get_logger(__name__).warning(text)
+                except Exception:
+                    pass
+        return True
+
+    is_admin._clone_allowed = True
+    start_controller.is_admin = is_admin

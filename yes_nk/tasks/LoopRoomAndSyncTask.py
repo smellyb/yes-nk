@@ -22,6 +22,8 @@ _SYNC_RESULT_ROI: NormalizedBox = _box(465, 247, 358, 166)
 _SYNC_CLAIM_CONFIRM_ROI: NormalizedBox = _box(497, 398, 297, 110)
 _SYNC_X_ROI: NormalizedBox = _box(776, 86, 43, 36)
 _SYNC_BACK2_ROI: NormalizedBox = _box(486, 663, 138, 43)
+_OUTPOST_DOCK_ROI: NormalizedBox = (0.34, 0.79, 0.66, 0.99)
+_OUTPOST_POPUP_CLOSE_ROI: NormalizedBox = (0.36, 0.90, 0.51, 0.99)
 
 
 class LoopRoomAndSyncTask(BaseNikkeTask):
@@ -43,6 +45,21 @@ class LoopRoomAndSyncTask(BaseNikkeTask):
         for k, v in self.default_config.items():
             self.config.setdefault(k, v)
 
+    def _set_step(self, step: str) -> None:
+        info_fn = getattr(self, "info_set", None)
+        if callable(info_fn):
+            info_fn("当前步骤", step)
+
+    def _preserve_failure_context(self, why: str, *, overwrite_why: bool = True) -> None:
+        from yes_nk.tasks import problem_report
+
+        frame_getter = getattr(self, "_peek_latest_frame", None)
+        failure_frame = frame_getter() if callable(frame_getter) else None
+        self._failure_frame = failure_frame
+        problem_report.note_leaving_step(self, failure_frame)
+        if overwrite_why or not getattr(self, "_why", ""):
+            self._why = why
+
     def _in_outpost_facilities(self, _fr=None) -> bool:
         return (
             self.has_ocr(_COMMAND_CENTER_ROI, ["指挥中心"], name="outpost_command_center_check")
@@ -54,6 +71,11 @@ class LoopRoomAndSyncTask(BaseNikkeTask):
                 NikkeROI.OUTPOST_FACILITIES,
                 ["循环室", "同步器", "指挥中心"],
                 name="outpost_facilities_check",
+            )
+            or self.has_ocr(
+                _OUTPOST_DOCK_ROI,
+                ["循环室", "同步器", "指挥中心"],
+                name="outpost_dock_check",
             )
         )
 
@@ -79,6 +101,13 @@ class LoopRoomAndSyncTask(BaseNikkeTask):
                     wait_after=0.8,
                     name="facility_back_top",
                 )
+        if self.has_ocr(_OUTPOST_POPUP_CLOSE_ROI, ["关闭"], name="outpost_building_popup_close"):
+            self.click_ocr(
+                ["关闭"],
+                _OUTPOST_POPUP_CLOSE_ROI,
+                wait_after=0.5,
+                name="outpost_building_popup_close_btn",
+            )
 
     def _click_outpost_enter(self, label: str) -> bool:
         return self.confirm_click_ocr(
@@ -98,6 +127,7 @@ class LoopRoomAndSyncTask(BaseNikkeTask):
         )
 
     def _run_loop_room(self) -> None:
+        self._set_step("升级循环室研究")
         clicked_icon = self.confirm_click_feature_or_ocr(
             "选中循环室",
             "outpost_loop_room_icon",
@@ -105,6 +135,13 @@ class LoopRoomAndSyncTask(BaseNikkeTask):
             NikkeROI.OUTPOST_FACILITIES,
             harmless=True,
             wait_after=0.6,
+        ) or self.confirm_click_ocr(
+            "选中循环室(底栏)",
+            ["循环室"],
+            _OUTPOST_DOCK_ROI,
+            harmless=True,
+            wait_after=0.6,
+            name="outpost_dock_loop_room",
         )
         if not clicked_icon:
             self.log_info("前哨基地未定位到循环室入口")
@@ -167,6 +204,7 @@ class LoopRoomAndSyncTask(BaseNikkeTask):
                 self._wait_step(0.4)
 
     def _run_sync_device(self) -> None:
+        self._set_step("升级同步器等级")
         clicked_icon = self.confirm_click_feature_or_ocr(
             "选中同步器",
             "outpost_sync_device_icon",
@@ -174,6 +212,13 @@ class LoopRoomAndSyncTask(BaseNikkeTask):
             NikkeROI.OUTPOST_FACILITIES,
             harmless=True,
             wait_after=0.6,
+        ) or self.confirm_click_ocr(
+            "选中同步器(底栏)",
+            ["同步器"],
+            _OUTPOST_DOCK_ROI,
+            harmless=True,
+            wait_after=0.6,
+            name="outpost_dock_sync_device",
         )
         if not clicked_icon:
             self.log_info("前哨基地未定位到同步器入口")
@@ -190,6 +235,19 @@ class LoopRoomAndSyncTask(BaseNikkeTask):
             wait_after=0.7,
             name="sync_enhance_tab",
         )
+        if not entered_enhance and self.has_ocr(
+            (0.35, 0.30, 0.65, 0.50),
+            ["同步等级", "一键上阵"],
+            name="sync_main_screen_check",
+        ):
+            self.notify_pressed()
+            self.click_relative(0.50, 0.20)
+            self._wait_step(0.7)
+            entered_enhance = self.has_ocr(
+                (0.35, 0.65, 0.68, 0.90),
+                ["自动选择", "开始增强", "升级", "强化"],
+                name="sync_enhance_modal_check",
+            )
         if not entered_enhance:
             # 兼容直接处于同步器升级操作栏的场景
             if not self.has_ocr(NikkeROI.BOTTOM_ACTION_BAR, ["升级", "强化", "自动选择"], name="sync_enhance_fallback"):
@@ -283,9 +341,12 @@ class LoopRoomAndSyncTask(BaseNikkeTask):
 
     def run(self) -> bool:
         self.log_info("开始执行：同步器与循环室升级")
+        self._set_step("返回大厅")
         if not self.ensure_in_lobby():
+            self._preserve_failure_context("无法回到游戏大厅，跳过同步器与循环室", overwrite_why=False)
             return False
 
+        self._set_step("进入前哨基地设施")
         entered_outpost = self.enter_page(
             "outpost_facilities",
             lambda: self.click_feature_or_ocr(
@@ -301,6 +362,7 @@ class LoopRoomAndSyncTask(BaseNikkeTask):
         )
         if not entered_outpost:
             self.log_info("未定位到前哨基地入口，跳过同步器与循环室")
+            self._preserve_failure_context("未定位到前哨基地入口或未能进入设施界面")
             self.back_to_lobby()
             return False
 
@@ -310,4 +372,5 @@ class LoopRoomAndSyncTask(BaseNikkeTask):
         if self.config.get("升级同步器", True):
             self._run_sync_device()
 
+        self._set_step("返回大厅")
         return self.back_to_lobby()

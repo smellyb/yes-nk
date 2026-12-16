@@ -1,10 +1,10 @@
-import {
+import type {
   AutomationTask,
   ClientSettings,
   DesktopCloneSettings,
   RecognitionMapping,
   TriggerRule,
-} from '../types';
+} from '../types.ts';
 
 export const BASIC_DAILY_IDS = new Set<string>([
   'mail',
@@ -174,7 +174,7 @@ export const INITIAL_TASKS: AutomationTask[] = [
       { key: '使用每日免费刷新', label: '使用每日 1 次免费刷新', type: 'boolean', value: true },
       { key: '购买高折扣信用点商品', label: '同时购买高折扣信用点商品', type: 'boolean', value: false },
       { key: '信用点最低折扣(%)', label: '信用点折扣最低门槛 (%)', type: 'number', value: 50, min: 10, max: 90 },
-      { key: '购买竞技场商店技能书', label: '同时在竞技场商店购买技能手册', type: 'boolean', value: false },
+      { key: '购买竞技场商店技能书', label: '同时在竞技场商店购买代码手册', type: 'boolean', value: true },
     ],
   },
   {
@@ -648,9 +648,13 @@ export const RECOGNITION_MAPPINGS: RecognitionMapping[] = [
 export const INITIAL_DESKTOP_CLONE: DesktopCloneSettings = {
   run_mode: 'desktop_clone',
   desktop_name: 'YES_NK_Desktop',
-  switch_hotkey: 'Ctrl+Alt+F12',
-  auto_close_desktop_on_exit: true,
+  switch_hotkey: 'Minimize / Tray',
+  auto_close_desktop_on_exit: false,
   prefer_borderless_1080p: true,
+  game_exe_path: '',
+  launch_explorer_in_clone: false,
+  tray_minimize: false,
+  post_run_clone_action: 'keep',
   clientWidth: 1920,
   clientHeight: 1080,
   dpiScalePercent: 100,
@@ -662,7 +666,7 @@ export const INITIAL_SETTINGS: ClientSettings = {
   windowTitle: 'NIKKE',
   resolution: '1920x1080',
   captureMethod: 'WGC + BitBlt_RenderFull',
-  ocrEngine: 'RapidOCR (ok-script 内置)',
+  ocrEngine: 'onnxocr (OpenVINO)',
   ocrConfidence: 0.78,
   templateThreshold: 0.82,
   autoReturnLobby: true,

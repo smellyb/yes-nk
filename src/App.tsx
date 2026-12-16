@@ -31,6 +31,7 @@ import {
   LogEntry,
   NavSection,
   RunRecord,
+  ScheduleSlotSummary,
   TaskStatus,
   TriggerRule,
 } from './types';
@@ -57,8 +58,13 @@ export default function App() {
   // YES-BD2 HomePage options
   const [autorunEnabled, setAutorunEnabled] = useState<boolean>(false);
   const [autorunInClone, setAutorunInClone] = useState<boolean>(true);
+  const [recordFrames, setRecordFrames] = useState<boolean>(false);
   const [scheduleEnabled, setScheduleEnabled] = useState<boolean>(false);
   const [scheduleTime, setScheduleTime] = useState<string>('06:30');
+  const [scheduleSlots, setScheduleSlots] = useState<ScheduleSlotSummary[]>([
+    { id: 'weekday-morning', label: '主号日常', time: '06:30', daysLabel: '周一至周五', enabled: true },
+    { id: 'weekend-morning', label: '周末补清', time: '09:30', daysLabel: '周六/周日', enabled: false },
+  ]);
 
   // Live run / summary / report state
   const [homeMode, setHomeMode] = useState<HomeViewMode>('idle');
@@ -289,11 +295,16 @@ export default function App() {
   const exportedConfigJson = useMemo(
     () =>
       JSON.stringify(
-        buildYesNkExportConfig(settings, desktopClone, tasks, triggers),
+        buildYesNkExportConfig(settings, desktopClone, tasks, triggers, {
+          theme_mode: darkMode ? 'dark' : 'light',
+          autorun_enabled: autorunEnabled,
+          autorun_in_clone: autorunInClone,
+          record_frames: recordFrames,
+        }),
         null,
         2
       ),
-    [settings, desktopClone, tasks, triggers]
+    [settings, desktopClone, tasks, triggers, darkMode, autorunEnabled, autorunInClone, recordFrames]
   );
 
   const handleCopyConfig = async () => {
@@ -372,10 +383,18 @@ export default function App() {
             autorunInClone={autorunInClone}
             scheduleEnabled={scheduleEnabled}
             scheduleTime={scheduleTime}
+            scheduleSlots={scheduleSlots}
             onToggleAutorun={setAutorunEnabled}
             onToggleAutorunClone={setAutorunInClone}
             onToggleSchedule={setScheduleEnabled}
             onChangeScheduleTime={setScheduleTime}
+            onToggleScheduleSlot={(slotId) =>
+              setScheduleSlots((prev) =>
+                prev.map((slot) =>
+                  slot.id === slotId ? { ...slot, enabled: !slot.enabled } : slot
+                )
+              )
+            }
             onToggleTask={toggleTaskEnabled}
             onOpenTaskDetail={(id) => {
               setSelectedTaskId(id);
@@ -670,7 +689,9 @@ export default function App() {
                       <label htmlFor="setting-ocr-conf" className="text-[14px] text-[var(--yes-ink)]">
                         OCR 置信度 / 模板阈值
                       </label>
-                      <div className="text-xs text-[var(--yes-ink3)]">RapidOCR & COCO 匹配门槛</div>
+                      <div className="text-xs text-[var(--yes-ink3)]">
+                        {settings.ocrEngine} & COCO 匹配门槛
+                      </div>
                     </div>
                   </div>
                   <div className="flex items-center gap-1.5 shrink-0">
@@ -706,6 +727,21 @@ export default function App() {
                     />
                   </div>
                 </div>
+
+                <label className="py-3.5 flex items-center justify-between gap-3 cursor-pointer">
+                  <div>
+                    <div className="text-[14px] text-[var(--yes-ink)]">录帧留档 (record_frames)</div>
+                    <div className="text-xs text-[var(--yes-ink3)]">
+                      运行期间保存问题复盘帧到 screenshots/recorded_frames/
+                    </div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={recordFrames}
+                    onChange={(e) => setRecordFrames(e.target.checked)}
+                    className="w-4 h-4 accent-[var(--yes-primary)]"
+                  />
+                </label>
               </section>
 
               {/* Right JSON Export Card */}

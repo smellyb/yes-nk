@@ -229,7 +229,7 @@ def capture_by_bitblt(
     render_full_content: bool,
 ) -> np.ndarray | None:
     if hwnd <= 0 or width <= 0 or height <= 0:
-        logger.error(f"capture_by_bitblt invalid params: hwnd={hwnd}, w={width}, h={height}")
+        logger.debug(f"capture_by_bitblt invalid params: hwnd={hwnd}, w={width}, h={height}")
         return None
     gdi = _api()
     if getattr(context, "last_hwnd", 0) != hwnd:

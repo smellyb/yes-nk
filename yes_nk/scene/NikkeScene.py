@@ -9,7 +9,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Tuple
+from typing import Any, Tuple
 
 NormalizedBox = Tuple[float, float, float, float]
 
@@ -29,15 +29,17 @@ class NikkeROI:
     LOBBY_BOTTOM_NAV: NormalizedBox = (0.24, 0.85, 0.76, 0.995)
     LOBBY_TOP_LEFT: NormalizedBox = (0.00, 0.00, 0.30, 0.24)
     LOBBY_TOP_RIGHT: NormalizedBox = (0.76, 0.00, 1.00, 0.66)
-    LOBBY_PASS_BANNER: NormalizedBox = (0.84, 0.11, 1.00, 0.24)
+    LOBBY_PASS_BANNER: NormalizedBox = (0.84, 0.11, 1.00, 0.27)
     LOBBY_LEFT_BANNERS: NormalizedBox = (0.00, 0.14, 0.36, 0.68)
     LOBBY_LEFT_SHOP_OUTPOST: NormalizedBox = (0.20, 0.55, 0.43, 0.90)
     LOBBY_OUTPOST_ENTRY: NormalizedBox = (0.02, 0.66, 0.42, 0.94)
-    LOBBY_OUTPOST_DEFENSE: NormalizedBox = (0.22, 0.78, 0.34, 0.88)
+    LOBBY_OUTPOST_DEFENSE: NormalizedBox = (0.225, 0.805, 0.330, 0.890)
     LOBBY_DISPATCH_BULLETIN: NormalizedBox = (0.32, 0.78, 0.41, 0.88)
     LOBBY_RIGHT_SHORTCUTS: NormalizedBox = (0.58, 0.12, 1.00, 0.90)
     TOP_LEFT_BACK: NormalizedBox = (0.00, 0.00, 0.20, 0.995)
     MODAL_TOP_HEADER: NormalizedBox = (0.34, 0.07, 0.66, 0.20)
+    MODAL_CLOSE_X_STRIP: NormalizedBox = (0.60, 0.07, 0.66, 0.32)
+    EVENT_PROMO_HEADER_ROI: NormalizedBox = (0.32, 0.05, 0.72, 0.46)
     FULL_CENTER: NormalizedBox = (0.15, 0.18, 0.85, 0.86)
 
     # --- 弹窗与战斗通用 ---
@@ -49,7 +51,11 @@ class NikkeROI:
     BATTLE_RESULT_AREA: NormalizedBox = (0.25, 0.72, 0.75, 0.96)
 
     # --- 邮箱 / 好友 / 通行证 / 任务 ---
-    BOTTOM_ACTION_BAR: NormalizedBox = (0.25, 0.76, 0.85, 0.97)
+    BOTTOM_ACTION_BAR: NormalizedBox = (0.25, 0.74, 0.85, 0.97)
+    MAIL_HEADER_ROI: NormalizedBox = maa_roi(540, 45, 220, 120)
+    MAIL_CLAIM_ALL_ROI: NormalizedBox = maa_roi(550, 520, 330, 175)
+    FRIEND_HEADER_ROI: NormalizedBox = maa_roi(520, 50, 260, 100)
+    FRIEND_SEND_BTN_ROI: NormalizedBox = maa_roi(620, 540, 240, 130)
     MISSION_TABS: NormalizedBox = (0.18, 0.12, 0.82, 0.24)
     MISSION_CLAIM_ALL: NormalizedBox = (0.35, 0.78, 0.90, 0.96)
     PASS_REWARD_AREA: NormalizedBox = (0.18, 0.10, 0.96, 0.92)
@@ -61,11 +67,12 @@ class NikkeROI:
 
     # --- 商店（普通 / 竞技场 / 付费商店） ---
     SHOP_SIDE_TABS: NormalizedBox = (0.02, 0.14, 0.20, 0.86)
+    # 货架卡片主体位于 y=0.49..0.72，y1=0.49 可严格避开上方刷新栏“免费”徽章 (y<=0.45)
     SHOP_SHELF_SLOTS: Tuple[NormalizedBox, ...] = (
-        (0.18, 0.42, 0.34, 0.78),
-        (0.35, 0.42, 0.50, 0.78),
-        (0.51, 0.42, 0.66, 0.78),
-        (0.67, 0.42, 0.82, 0.78),
+        (0.18, 0.49, 0.34, 0.78),
+        (0.35, 0.49, 0.50, 0.78),
+        (0.51, 0.49, 0.66, 0.78),
+        (0.67, 0.49, 0.82, 0.78),
     )
     SHOP_REFRESH_BTN: NormalizedBox = (0.70, 0.24, 0.88, 0.36)
     CASH_SHOP_TOP_TABS: NormalizedBox = (0.04, 0.10, 0.88, 0.28)
@@ -74,7 +81,7 @@ class NikkeROI:
     # --- 招募 / 妮姬咨询 / 装备 / 更生馆 ---
     RECRUIT_BANNER_SWITCH: NormalizedBox = (0.04, 0.40, 0.96, 0.62)
     RECRUIT_PULL_AREA: NormalizedBox = (0.24, 0.74, 0.78, 0.92)
-    NIKKE_LIST_TOP_BAR: NormalizedBox = (0.28, 0.12, 0.96, 0.30)
+    NIKKE_LIST_TOP_BAR: NormalizedBox = (0.18, 0.05, 0.98, 0.32)
     NIKKE_ROSTER_GRID: NormalizedBox = (0.16, 0.22, 0.84, 0.86)
     ADVISE_DIALOG_CHOICES: NormalizedBox = (0.20, 0.58, 0.80, 0.88)
     ADVISE_ACTION_BAR: NormalizedBox = (0.24, 0.76, 0.82, 0.94)
@@ -89,10 +96,20 @@ class NikkeROI:
     SIM_ROOM_STAGES: NormalizedBox = (0.14, 0.24, 0.86, 0.84)
     ARENA_MODE_SELECT: NormalizedBox = (0.16, 0.24, 0.84, 0.84)
     ARENA_OPPONENT_SLOTS: Tuple[NormalizedBox, ...] = (
-        (0.64, 0.32, 0.88, 0.46),
-        (0.64, 0.48, 0.88, 0.62),
-        (0.64, 0.64, 0.88, 0.78),
+        (0.550, 0.505, 0.660, 0.620),
+        (0.550, 0.640, 0.660, 0.760),
+        (0.550, 0.780, 0.660, 0.900),
     )
+    ARK_RANKING_ICON_ROI: NormalizedBox = (0.87, 0.18, 0.99, 0.37)
+    ARK_RANKING_CLAIM_ROI: NormalizedBox = (0.86, 0.88, 0.998, 0.99)
+    ARENA_SEASON_END_BANNER_ROI: NormalizedBox = (0.34, 0.41, 0.66, 0.59)
+    CHAMPION_ARENA_ENTRY_ROI: NormalizedBox = (0.33, 0.62, 0.65, 0.80)
+    CHAMPION_CHEER_BTN_ROI: NormalizedBox = (0.40, 0.82, 0.60, 0.95)
+    CHAMPION_CHEER_RATIO_ROI: NormalizedBox = (0.34, 0.44, 0.66, 0.50)
+    CHAMPION_RESULT_PROMPT_ROI: NormalizedBox = (0.30, 0.58, 0.70, 0.84)
+    OUTPOST_BRIEF_COUNT_ROI: NormalizedBox = (0.075, 0.072, 0.150, 0.125)
+    OUTPOST_BRIEF_BUBBLE_ROI: NormalizedBox = (0.005, 0.072, 0.085, 0.125)
+    OUTPOST_BRIEF_CARD1_ROI: NormalizedBox = (0.06, 0.26, 0.36, 0.42)
     TOWER_LIST_AREA: NormalizedBox = (0.14, 0.20, 0.86, 0.86)
 
     # --- 联盟突袭 & 大型活动 ---
@@ -130,6 +147,85 @@ class NikkeROI:
     DISPATCH_HEADER_ROI: NormalizedBox = maa_roi(460, 75, 220, 65)
 
 
+SCREEN_REGISTRY: dict[str, dict[str, Any]] = {
+    "lobby": {
+        "features": ["lobby_ark_icon", "lobby_nikke_nav"],
+        "priority": 10,
+    },
+    "ark": {
+        "features": ["ark_tribe_tower_entry", "ark_sim_room_entry"],
+        "priority": 5,
+    },
+    "shop": {
+        "keywords": ["百货商店"],
+        "ocr_box": (0.0, 0.0, 0.18, 0.10),
+    },
+    "cash_shop": {
+        "keywords": ["付费商店"],
+        "ocr_box": (0.0, 0.0, 0.18, 0.10),
+    },
+    "arena_hub": {
+        "keywords": ["新人竞技场", "特殊竞技场", "ROOKIE", "SPECIAL"],
+        "ocr_box": NikkeROI.ARENA_MODE_SELECT,
+    },
+    "rookie_arena": {
+        "keywords": ["ROOKIE ARENA", "新人竞技场"],
+        "ocr_box": (0.38, 0.08, 0.62, 0.21),
+        "absent": ["ark_arena_entry"],
+    },
+    "special_arena": {
+        "keywords": ["SPECIAL ARENA", "特殊竞技场"],
+        "ocr_box": (0.40, 0.06, 0.60, 0.20),
+        "absent": ["ark_arena_entry"],
+    },
+    "champion_arena": {
+        "keywords": ["冠军竞技场", "CHAMPION ARENA"],
+        "ocr_box": (0.0, 0.0, 0.20, 0.10),
+    },
+    "simulation_room": {
+        "any_features": ["simroom_5c", "simroom_exit"],
+    },
+    "interception": {
+        "keywords": ["拦截战", "异常个体"],
+        "ocr_box": (0.0, 0.0, 0.22, 0.10),
+    },
+    "tribe_tower": {
+        "keywords": ["无限之塔", "企业塔"],
+        "ocr_box": (0.0, 0.0, 0.22, 0.10),
+    },
+    "outpost": {
+        "features": ["outpost_bulletin_icon"],
+        "absent": ["lobby_ark_icon"],
+    },
+    "advise": {
+        "keywords": ["咨询", "批量咨询"],
+        "ocr_box": (0.18, 0.05, 0.98, 0.92),
+        "absent": ["lobby_ark_icon"],
+    },
+    "event_stage_list": {
+        "keywords": ["活动关卡"],
+        "ocr_box": (0.0, 0.0, 0.16, 0.20),
+        "priority": 2,
+    },
+    "event_home": {
+        "keywords": ["剧情活动", "活动地区"],
+        "ocr_box": NikkeROI.EVENT_MAIN_STAGE_AREA,
+        "priority": 1,
+    },
+}
+
+INTERRUPT_KEYWORDS: Tuple[str, ...] = (
+    "网络异常",
+    "连接已断开",
+    "连接中断",
+    "服务器维护",
+    "维护中",
+    "登录已过期",
+    "其他设备登录",
+    "账号已在其他",
+)
+
+
 try:
     from ok import BaseScene as _OkBaseScene
 except Exception:  # pragma: no cover - 无 ok-script 环境下兜底
@@ -143,7 +239,7 @@ class NikkeScene(_OkBaseScene):
     """仿 YES-BD2 的场景状态缓存，避免子任务重复编写大厅与弹窗判定。"""
 
     LOBBY_ANCHOR_KEYWORDS = ("大厅", "妮姬", "部队", "物品栏", "队员招募", "背包", "商店", "前哨基地")
-    POPUP_DISMISS_KEYWORDS = ("点击继续", "点击画面继续", "确认", "确定", "今日不再显示", "重新连接")
+    POPUP_DISMISS_KEYWORDS = ("点击任意处进行下一步", "点击任意处", "点击继续", "点击画面继续", "点击进行下一步", "确认", "确定", "今日不再显示", "重新连接")
 
     def __init__(self, *args, **kwargs) -> None:
         super().__init__(*args, **kwargs)

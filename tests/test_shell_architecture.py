@@ -16,7 +16,7 @@ from yes_nk.globals import Globals
 from yes_nk.gui.controller import DesktopLauncherState
 from yes_nk.gui.shell import actions, autorun, clone_flow, data
 from yes_nk.tasks import DailyTask as DailyTaskMod
-from yes_nk.tasks import run_history, run_report
+from yes_nk.tasks import run_history, run_report, scheduler
 from yes_nk.utils import desktop_clone as clone
 
 
@@ -110,6 +110,7 @@ class ShellArchitectureTests(unittest.TestCase):
         self.tmp_path = Path(self._tmp.name)
         run_history.set_default_path(self.tmp_path / "task_run_history.json")
         run_report.set_storage_dir(self.tmp_path)
+        scheduler.set_default_store(scheduler.TaskScheduleStore(self.tmp_path / "task_schedule.json"))
         data.set_og_override(None)
         actions.clear_started_callbacks()
         clone.mark_in_clone(None)
@@ -121,6 +122,7 @@ class ShellArchitectureTests(unittest.TestCase):
         clone.mark_in_clone(None)
         run_history.set_default_path(None)
         run_report.set_storage_dir(None)
+        scheduler.set_default_store(None)
         self._tmp.cleanup()
 
     def test_config_registers_my_app_and_globals_hook(self) -> None:
@@ -142,10 +144,10 @@ class ShellArchitectureTests(unittest.TestCase):
         m_install.assert_called_once_with(fake_window)
 
     def test_run_history_game_day_boundary_and_mtime_refresh(self) -> None:
-        # 2026-11-23 04:59:00+08:00 属于前一个游戏日 2026-11-22
-        before_reset = datetime(2026, 11, 23, 4, 59, 0, tzinfo=run_history.GAME_TZ).timestamp()
-        # 2026-11-23 05:00:00+08:00 属于新游戏日 2026-11-23
-        at_reset = datetime(2026, 11, 23, 5, 0, 0, tzinfo=run_history.GAME_TZ).timestamp()
+        # 2026-11-23 03:59:00+08:00 属于前一个游戏日 2026-11-22（04:00 UTC+8 = 05:00 UTC+9 切日）
+        before_reset = datetime(2026, 11, 23, 3, 59, 0, tzinfo=run_history.GAME_TZ).timestamp()
+        # 2026-11-23 04:00:00+08:00 属于新游戏日 2026-11-23
+        at_reset = datetime(2026, 11, 23, 4, 0, 0, tzinfo=run_history.GAME_TZ).timestamp()
 
         self.assertEqual(run_history.game_day_key(before_reset), "2026-11-22")
         self.assertEqual(run_history.game_day_key(at_reset), "2026-11-23")
