@@ -240,6 +240,7 @@ class BoardTile(ClickableCard):
         self._included = bool(included)
         self._done = bool(done)
         self._record = dict(record) if isinstance(record, dict) else None
+        self._state_sig: tuple[Any, ...] | None = None
         super().__init__(parent, on_click=lambda: self._toggle())
         self._on_toggle = on_toggle
         self._on_open = on_open
@@ -299,31 +300,37 @@ class BoardTile(ClickableCard):
         self._done = bool(done)
         if record is not None:
             self._record = dict(record)
-        self.mark.setVisible(self._done)
-        if self._done:
-            self.mark.set_state("done")
-        self.tile.set_off(not self._included)
-        self.name.set_role("muted" if not self._included else "h3")
-        self.dots.set_days(_recent_seven_days(self._record))
+        days = _recent_seven_days(self._record)
+        name_role = "muted" if not self._included else "h3"
         if self._done:
             finished = (self._record or {}).get("finished")
             when = _clock_of(finished)
-            self.state_label.set_text(f"今天 {when}" if when else "今日已完成")
-            self.state_label.set_role("ok")
+            state_text = f"今天 {when}" if when else "今日已完成"
+            state_role = "ok"
         elif not self._included:
-            self.state_label.set_text("已关闭 · 点击开启")
-            self.state_label.set_role("muted")
+            state_text = "已关闭 · 点击开启"
+            state_role = "muted"
         elif self._record:
             finished = self._record.get("finished")
             when = _date_clock_of(finished)
             ok = bool(self._record.get("ok", True))
-            self.state_label.set_text(
-                f"上次{'成功' if ok else '失败'} {when}".strip()
-            )
-            self.state_label.set_role("muted" if ok else "warn")
+            state_text = f"上次{'成功' if ok else '失败'} {when}".strip()
+            state_role = "muted" if ok else "warn"
         else:
-            self.state_label.set_text("今日未完成")
-            self.state_label.set_role("muted")
+            state_text = "今日未完成"
+            state_role = "muted"
+        sig = (self._included, self._done, tuple(days), name_role, state_text, state_role)
+        if sig == self._state_sig:
+            return
+        self._state_sig = sig
+        self.mark.setVisible(self._done)
+        if self._done:
+            self.mark.set_state("done")
+        self.tile.set_off(not self._included)
+        self.name.set_role(name_role)
+        self.dots.set_days(list(days))
+        self.state_label.set_text(state_text)
+        self.state_label.set_role(state_role)
         self.update()
 
     def _toggle(self) -> None:
@@ -382,7 +389,7 @@ class ScheduleCard(ClickableCard):
     def refresh(self) -> None:
         try:
             plan = schedule_ui.settings()
-            clock, day = schedule_ui.next_text()
+            clock, day = schedule_ui.next_text(current=plan)
             problem_text = schedule_ui.problem
         except Exception:
             plan = None
@@ -448,6 +455,8 @@ class GameSizeCard(Card):
         self.live_size: tuple[int, int] | None = None
         self._message = ""
         self._message_at = 0.0
+        self._live_at = 0.0
+        self._live_probe_key: Any = None
 
         column = vbox(self, (16, 12, 16, 12), 8)
         top = hbox(None, (0, 0, 0, 0), 10)
@@ -491,6 +500,18 @@ class GameSizeCard(Card):
         if self._message and time.monotonic() - self._message_at < MESSAGE_SECONDS:
             return
         self._message = ""
+        now = time.monotonic()
+        probe_key = getattr(self._probe_window, "__func__", None) or self._probe_window
+        # 未检测到窗口（live_size is None）时 5 秒节流，避免空闲首页每秒调 find_nikke_hwnd；
+        # 探测函数被切换（测试替身/热替换）时立即重新探测。
+        if (
+            self.live_size is None
+            and probe_key is self._live_probe_key
+            and now - self._live_at < 5.0
+        ):
+            return
+        self._live_at = now
+        self._live_probe_key = probe_key
         self._refresh_live()
 
     def _refresh_live(self) -> None:
@@ -595,9 +616,11 @@ class LiveView(QWidget):
         super().__init__(parent)
         self._image: QImage | None = None
         self._pixmap: QPixmap | None = None
+        self._scaled: tuple[tuple[Any, ...], QPixmap] | None = None
         self._placeholder = "正在准备游戏画面…"
         self._remote_path: Path | None = None
         self._remote_stamp: float | None = None
+        self._remote_active = False
         self._tag = "实时画面"
         self.setMinimumHeight(186)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
@@ -621,6 +644,7 @@ class LiveView(QWidget):
         else:
             self._image = image
             self._pixmap = QPixmap.fromImage(image)
+        self._scaled = None
         self.update()
 
     def set_frame(self, image: QImage | None) -> None:
@@ -635,6 +659,11 @@ class LiveView(QWidget):
 
     def set_remote(self, path: Any) -> None:
         if path is None:
+            # 幂等：HomePage 每秒 refresh 都会调用 set_remote(None)，模式未变时
+            # 不清空画面、不重启本地定时器，避免本地预览每秒闪烁一次占位图。
+            if not self._remote_active and self._remote_path is None:
+                return
+            self._remote_active = False
             self._remote_timer.stop()
             self._remote_path = None
             self._remote_stamp = None
@@ -650,7 +679,12 @@ class LiveView(QWidget):
                 self._local_timer.start()
             self.update()
             return
-        self._remote_path = Path(path)
+        target = Path(path)
+        if self._remote_active and self._remote_path == target:
+            # 幂等：路径未变时不重置 _remote_stamp、不重复同步解码 JPEG。
+            return
+        self._remote_active = True
+        self._remote_path = target
         self._tag = "桌面分身画面"
         self._remote_stamp = None
         self._local_timer.stop()
@@ -658,9 +692,15 @@ class LiveView(QWidget):
             self._remote_timer.start()
         self._load_remote()
 
+    def _hidden_or_minimised(self) -> bool:
+        if not self.isVisible():
+            return True
+        win = self.window()
+        return win is not None and win.isMinimized()
+
     def _load_remote(self) -> None:
         path = self._remote_path
-        if path is None or not self.isVisible():
+        if path is None or self._hidden_or_minimised():
             return
         try:
             stamp = path.stat().st_mtime
@@ -679,7 +719,7 @@ class LiveView(QWidget):
             # 在分身桌面里毫无意义（游戏本身就画在分身桌面上）。
             self._local_timer.stop()
             return
-        if self._remote_path is not None or not self.isVisible():
+        if self._remote_path is not None or self._hidden_or_minimised():
             return
         try:
             from yes_nk.gui.live_screenshot import _recent_executor_frame
@@ -720,6 +760,29 @@ class LiveView(QWidget):
 
     # ------------------------------------------------------------ paint
 
+    def _fitted_pixmap(self, width: float, height: float, ratio: float) -> QPixmap | None:
+        """按 (pixmap.cacheKey, 目标尺寸, dpr) 缓存预缩放的 QPixmap，避免每次 repaint 重新 Smooth 缩放。"""
+        pixmap = self._pixmap
+        if pixmap is None or pixmap.isNull() or width <= 0 or height <= 0:
+            return None
+        size = pixmap.size().scaled(
+            QSize(max(1, round(width)), max(1, round(height))),
+            Qt.AspectRatioMode.KeepAspectRatio,
+        )
+        key = (pixmap.cacheKey(), size.width(), size.height(), ratio)
+        cached = self._scaled
+        if cached is not None and cached[0] == key:
+            return cached[1]
+        scaled = pixmap.scaled(
+            max(1, round(size.width() * ratio)),
+            max(1, round(size.height() * ratio)),
+            Qt.AspectRatioMode.IgnoreAspectRatio,
+            Qt.TransformationMode.SmoothTransformation,
+        )
+        scaled.setDevicePixelRatio(ratio)
+        self._scaled = (key, scaled)
+        return scaled
+
     def paintEvent(self, _event) -> None:
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -732,12 +795,19 @@ class LiveView(QWidget):
         if self._pixmap is not None and not self._pixmap.isNull():
             painter.save()
             painter.setClipPath(path)
-            draw_fitted(
-                painter,
-                rect.adjusted(2, 2, -2, -2),
-                self._pixmap,
-                max(1.0, float(self.devicePixelRatioF() or 1.0)),
-            )
+            target = rect.adjusted(2, 2, -2, -2)
+            dpr = max(1.0, float(self.devicePixelRatioF() or 1.0))
+            scaled = self._fitted_pixmap(target.width(), target.height(), dpr)
+            if scaled is not None and not scaled.isNull():
+                w = scaled.width() / dpr
+                h = scaled.height() / dpr
+                at = QPointF(
+                    target.x() + (target.width() - w) / 2.0,
+                    target.y() + (target.height() - h) / 2.0,
+                )
+                # 已是 1:1 预缩放位图，关闭平滑重采样直接贴图。
+                painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, False)
+                painter.drawPixmap(at, scaled)
             painter.restore()
         else:
             centre_icon = 38.0
@@ -785,6 +855,7 @@ class RunRow(QWidget):
     def __init__(self, name: str, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._state = "wait"
+        self._sig: tuple[Any, ...] | None = None
         layout = hbox(self, (8, 6, 8, 6), 10)
         self.icon = StateIcon("wait", 17)
         layout.addWidget(self.icon, 0, Qt.AlignmentFlag.AlignTop)
@@ -799,6 +870,10 @@ class RunRow(QWidget):
         layout.addWidget(self.time, 0, Qt.AlignmentFlag.AlignTop)
 
     def set(self, state: str, note: str, time_text: str) -> None:
+        sig = (state, note, time_text)
+        if sig == self._sig:
+            return
+        self._sig = sig
         if state != self._state:
             self._state = state
             self.update()

@@ -533,9 +533,20 @@ def toggle_dark() -> None:
     set_theme("light" if is_dark() else "dark")
 
 
+_STYLE_SHEET_CACHE: dict[tuple[Any, ...], str] = {}
+
+
 def style_sheet(mode: str | None = None) -> str:
-    """生成与 YES-BD2 ``theme.style_sheet()`` 一致的现代化组件样式表。"""
+    """生成与 YES-BD2 ``theme.style_sheet()`` 一致的现代化组件样式表（按模式/形状/尺寸缓存）。"""
     t = tokens(mode)
+    cache_key = (
+        "dark" if t is DARK else "light",
+        tuple(SHAPES.items()),
+        tuple(SIZES.items()),
+    )
+    cached = _STYLE_SHEET_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
     z = SIZES
     inset = int(shape("inset"))
     pill = shape("button") == 0
@@ -548,7 +559,7 @@ def style_sheet(mode: str | None = None) -> str:
         if pill
         else f"background: {t['card']}; color: {t['ink']}; border: 1px solid {t['line2']};"
     )
-    return f"""
+    sheet = f"""
 QWidget#shellPage, QWidget#shellView {{ background: {t["bg"]}; }}
 QAbstractScrollArea[shell="true"] {{ background: {t["bg"]}; border: none; }}
 QWidget#shellSide {{ background: {side_bg}; border-right: 1px solid {t["side_line"]}; }}
@@ -646,6 +657,8 @@ QPushButton[kind="select"]:hover {{ background: {t["fill_hover"]}; }}
 QToolTip {{ color: {t["on_inverse"]}; background: {t["inverse"]}; border: none; border-radius: 8px;
     padding: 5px 9px; }}
 """
+    _STYLE_SHEET_CACHE[cache_key] = sheet
+    return sheet
 
 
 def build_shell_qss(mode: str = "light") -> str:

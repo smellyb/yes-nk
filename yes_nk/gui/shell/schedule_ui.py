@@ -38,6 +38,15 @@ problem = ""
 _fired: dict[str, float] = {}
 _watch_timer: Any = None
 
+# settings() 的轻量缓存：首页每秒多次读取同一份 scheduled-start.json，按 (path, mtime_ns, size)
+# 命中时直接返回克隆，避免重复 json.loads；store()/_write_json()/set_settings_file() 会使其失效。
+_settings_cache: dict[str, Any] = {"key": None, "value": None}
+
+
+def _invalidate_settings_cache() -> None:
+    _settings_cache["key"] = None
+    _settings_cache["value"] = None
+
 
 @dataclass
 class Slot:
@@ -230,6 +239,7 @@ def set_settings_file(path: Path | str | None) -> None:
     else:
         _file_override = Path(path)
         SETTINGS_FILE = _file_override
+    _invalidate_settings_cache()
 
 
 def _backend() -> Any:
@@ -322,6 +332,7 @@ def _write_json(new: Settings, path: Path | None = None) -> None:
     target = Path(path) if path is not None else _resolve_path(_backend())
     target.parent.mkdir(parents=True, exist_ok=True)
     write_text_atomic(target, json.dumps(new.to_dict(), ensure_ascii=False, indent=2))
+    _invalidate_settings_cache()
 
 
 def _backend_load(module: Any) -> Settings | None:
@@ -384,13 +395,38 @@ def _to_backend(module: Any, new: Settings) -> Any:
 
 
 def settings() -> Settings:
-    """读取当前定时计划（优先单测/配置路径；优先 scheduled_start 后端，缺失时读取本地 JSON）。"""
+    """读取当前定时计划（优先单测/配置路径；优先 scheduled_start 后端，缺失时读取本地 JSON）。
+
+    同一文件（path + mtime_ns + size 与加载器均未变）直接复用上次解析结果，调用方拿到副本。
+    """
     module = _backend()
     path = _resolve_path(module)
+    try:
+        stat = path.stat()
+        file_sig: tuple[Any, ...] = (int(stat.st_mtime_ns), int(stat.st_size))
+    except OSError:
+        file_sig = (None, None)
+    loader = getattr(module, "load", None) if module is not None else None
+    cache_key = (
+        str(path),
+        file_sig,
+        id(module),
+        id(loader),
+        id(_file_override),
+        id(_backend_load),
+        id(_read_json),
+    )
+    cached = _settings_cache.get("value")
+    if _settings_cache.get("key") == cache_key and cached is not None:
+        return cached.clone()
     loaded = _backend_load(module)
     if loaded is not None:
-        return loaded
-    return _read_json(path)
+        result = loaded
+    else:
+        result = _read_json(path)
+    _settings_cache["key"] = cache_key
+    _settings_cache["value"] = result
+    return result.clone()
 
 
 def _skip_windows_task() -> bool:
@@ -426,6 +462,7 @@ def store(new: Settings) -> str:
         except OSError as exc:
             problem = f"定时设定未能保存：{exc}"
             return problem
+    _invalidate_settings_cache()
     problem = ""
     return ""
 
@@ -490,11 +527,11 @@ def account_label(account_id: str) -> str:
     return account_name(account_id) or "当前账号"
 
 
-def next_text(now: datetime | None = None) -> tuple[str, str]:
+def next_text(now: datetime | None = None, current: Settings | None = None) -> tuple[str, str]:
     """返回 (下一次时间 "HH:MM", 说明 "下次 · 今天 · 账号")；无计划时返回 ("", "")。"""
-    current = settings()
+    plan = current if current is not None else settings()
     now = now or local_now()
-    moment = next_run(current, now)
+    moment = next_run(plan, now)
     if moment is None:
         return "", ""
     days = (moment.date() - now.date()).days
@@ -504,7 +541,7 @@ def next_text(now: datetime | None = None) -> tuple[str, str]:
         word = "下次 · 明天"
     else:
         word = f"下次 · 周{WEEKDAYS[moment.weekday()]}"
-    names = [account_name(slot.account) for slot in slots_at(current, moment)]
+    names = [account_name(slot.account) for slot in slots_at(plan, moment)]
     who = "、".join(dict.fromkeys(name for name in names if name))
     if who:
         word = f"{word} · {who}"
@@ -513,7 +550,7 @@ def next_text(now: datetime | None = None) -> tuple[str, str]:
 
 def active_summary(now: datetime | None = None) -> str:
     current = settings()
-    clock, day = next_text(now)
+    clock, day = next_text(now, current)
     if not current.enabled:
         return "未开启（点这里设定几点自动跑）"
     if not clock:

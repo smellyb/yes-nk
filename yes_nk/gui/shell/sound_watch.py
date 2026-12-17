@@ -34,7 +34,13 @@ def tick() -> None:
     manager = getattr(data.og(), "device_manager", None)
     window = getattr(manager, "hwnd_window", None)
     hwnd = int(getattr(window, "hwnd", 0) or getattr(window, "top_hwnd", 0) or 0) if window is not None else 0
-    game_sound.follow(running, game_sound.pid_of(hwnd))
+    # No window to look at: no GetWindowThreadProcessId / psutil lookup.  And
+    # with no game process, no run and nothing held there is nothing to mute,
+    # restore or owe, so follow() is not even entered (it does no COM work in
+    # that steady state either).
+    pid = game_sound.pid_of(hwnd) if hwnd else 0
+    if pid or running or game_sound.holding():
+        game_sound.follow(running, pid)
     if window is not None and hasattr(window, "to_handle_mute"):
         # ok-script's own 「后台静音」 would unmute a game in front every 2 s.
         window.to_handle_mute = not game_sound.holding()

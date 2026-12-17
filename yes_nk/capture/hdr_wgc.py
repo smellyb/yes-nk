@@ -2,7 +2,7 @@
 
 开启 Windows HDR 时，系统在线性 scRGB 中按 SDR 白电平缩放渲染。若按常规 8-bit WGC 采图，
 高亮度通道会被裁剪过曝；本模块自动检测显示器 HDR 状态，切换为 16-bit float scRGB 采图
-并经预计算 sRGB LUT 还原为游戏原始 SDR BGRA 帧。
+并经预计算 sRGB LUT 还原为游戏原始 SDR BGR 帧（C-contiguous 3 通道，供 ok 直接消费）。
 """
 
 from __future__ import annotations
@@ -37,7 +37,9 @@ except Exception:  # pragma: no cover - 无 ok-script 环境下允许独立导�
 DXGI_FORMAT_R16G16B16A16_FLOAT = 10
 FORMAT_8BIT = "8bit"
 FORMAT_FLOAT = "fp16"
-HDR_CHECK_SECONDS = 3.0
+# 显示设备枚举（gpu_driver_settings 的 DisplayConfig 查询）跑在抓帧线程热路径上，3s 一次过密；
+# 15s 足以感知 HDR 开关/白电平变化，同时把该项开销降到约 1/5。
+HDR_CHECK_SECONDS = 15.0
 STALE_SURFACE_RESET_FRAMES = 3
 DISPLAYCONFIG_DEVICE_INFO_GET_SDR_WHITE_LEVEL = 11
 
@@ -71,6 +73,41 @@ def float16_rgba_to_bgra(raw: np.ndarray, lut: np.ndarray) -> np.ndarray:
     bgra[:, :, 2] = rgb[:, :, 0]
     bgra[:, :, 3] = 255
     return bgra
+
+
+def float16_rgba_to_bgr(raw: np.ndarray, lut: np.ndarray) -> np.ndarray:
+    """将 (H, W, 4) uint16 打包的 float16 RGBA 查表并转换为 (H, W, 3) uint8 BGR。
+
+    与 ``float16_rgba_to_bgra`` 相比省掉 Alpha 通道：ok 的 ``BaseCaptureMethod.get_frame``
+    只消费 3 通道，直接输出 C-contiguous BGR 可避免下游 ``frame[:, :, :3]`` 变成 stride=4
+    的非连续视图（D4 实测：连续 3 通道帧让 FrozenWatch.thumbnail 从 12.64ms 降到 1.55ms）。
+    """
+    rgb = lut[raw[:, :, :3]]
+    if cv2 is not None:
+        return cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
+    bgr = np.empty((rgb.shape[0], rgb.shape[1], 3), dtype=np.uint8)
+    bgr[:, :, 0] = rgb[:, :, 2]
+    bgr[:, :, 1] = rgb[:, :, 1]
+    bgr[:, :, 2] = rgb[:, :, 0]
+    return bgr
+
+
+def bgra_to_bgr_contiguous(bgra_view: np.ndarray) -> np.ndarray:
+    """把 (H, W, 4) BGRA 视图（可带行填充/非连续 stride）转成 C-contiguous (H, W, 3) BGR。
+
+    共享 Python（i7-8750H / OpenCV 5.0.0 / 1920x1080 / 行填充 128 字节）实测：
+    - ``cv2.cvtColor(view4, cv2.COLOR_BGRA2BGR)``：~1.5 ms（输出 C-contiguous）；
+    - ``np.ascontiguousarray(view4[:, :, :3])``：~11.0 ms；
+    - 逐通道 ``out[:, :, c] = view4[:, :, c]``：~4.5 ms。
+    因此优先走 OpenCV 的 SIMD 去交织；无 cv2 时退回逐通道 NumPy 拷贝（仍然 C-contiguous）。
+    """
+    if cv2 is not None:
+        return cv2.cvtColor(bgra_view, cv2.COLOR_BGRA2BGR)
+    out = np.empty((bgra_view.shape[0], bgra_view.shape[1], 3), dtype=np.uint8)
+    out[:, :, 0] = bgra_view[:, :, 0]
+    out[:, :, 1] = bgra_view[:, :, 1]
+    out[:, :, 2] = bgra_view[:, :, 2]
+    return out
 
 
 def display_hdr_white(hwnd: int) -> tuple[bool, float, str]:
@@ -251,10 +288,14 @@ class HdrAwareWindowsGraphicsCapture(WindowsGraphicsCaptureMethod):  # type: ign
                     (height, mapinfo.RowPitch // 8, 4),
                 )[:, :width]
                 lut = self._hdr_lut if self._hdr_lut is not None else srgb_lut_for_float16(1.0)
-                return float16_rgba_to_bgra(raw, lut)
-            return np.ctypeslib.as_array(
+                return float16_rgba_to_bgr(raw, lut)
+            # 8-bit 路径：直接从 mapped BGRA 切片转出 C-contiguous 3 通道 BGR。
+            # （旧实现返回 4 通道 BGRA，ok base.get_frame 再切 [:,:,:3] 得到 stride=4 的非连续视图，
+            # 下游 FrozenWatch/note_frame/frame_recorder 每次都要隐式整帧拷贝 ~12ms。）
+            bgra = np.ctypeslib.as_array(
                 ctypes.cast(mapinfo.pData, PBYTE), (height, mapinfo.RowPitch // 4, 4)
-            )[:, :width].copy()
+            )[:, :width]
+            return bgra_to_bgr_contiguous(bgra)
         except OSError as e:
             if e.winerror == self.d3d11.DXGI_ERROR_DEVICE_REMOVED or e.winerror == self.d3d11.DXGI_ERROR_DEVICE_RESET:
                 logger.error("convert_dx_frame win error", e)

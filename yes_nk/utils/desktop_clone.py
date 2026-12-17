@@ -718,17 +718,26 @@ def processes_in_session(
         return []
 
     hits: list[dict[str, Any]] = []
-    for proc in psutil.process_iter(["pid", "name", "exe"]):
+    # 先只请求 (pid, name) 做廉价过滤，命中目标进程名且属于目标会话后才调用
+    # proc.exe()；避免对全机数百个无关进程逐个 OpenProcess 查询可执行路径。
+    for proc in psutil.process_iter(["pid", "name"]):
         try:
             pid = int(proc.info.get("pid") or 0)
             name = str(proc.info.get("name") or "").strip()
-            exe_path = str(proc.info.get("exe") or "").strip()
         except Exception:
             continue
         if pid <= 0 or not name or name.lower() not in allowed:
             continue
         if _session_of(pid) != target_session:
             continue
+        exe_path = ""
+        try:
+            exe_path = str(proc.exe() or "").strip()
+        except Exception:
+            try:
+                exe_path = str(proc.info.get("exe") or "").strip()
+            except Exception:
+                exe_path = ""
         hits.append({"pid": pid, "name": name, "exe": exe_path})
     return hits
 
@@ -1671,10 +1680,25 @@ def clear_job() -> None:
         pass
 
 
+_status_cache_lock = threading.Lock()
+_status_cache: dict[str, Any] = {"key": None, "status": None}
+
+
+def clear_status_cache() -> None:
+    """清空 clone-status.json 的进程内解析缓存（测试或显式失效时调用）。"""
+    with _status_cache_lock:
+        _status_cache["key"] = None
+        _status_cache["status"] = None
+
+
 def write_status(status: dict[str, Any]) -> None:
     payload = dict(status)
     payload.setdefault("at", time.time())
-    write_atomic(STATUS_FILE, json.dumps(payload, ensure_ascii=False).encode("utf-8"))
+    write_atomic(
+        STATUS_FILE,
+        json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8"),
+    )
+    clear_status_cache()
 
 
 def write_live(payload: bytes) -> None:
@@ -1682,20 +1706,51 @@ def write_live(payload: bytes) -> None:
 
 
 def read_status(max_age: float = 5.0, since: float | None = None) -> dict | None:
-    """Only accept fresh status from this launch (wall-clock seconds)."""
+    """Only accept fresh status from this launch (wall-clock seconds).
+
+    以 (path, st_mtime_ns, st_size) 作为进程内读缓存键：文件未变化时复用上次
+    json.loads 的结果（返回浅拷贝，调用方修改返回值不会污染缓存），同时仍按
+    当前 time.time() 实时判断 max_age / since 新鲜度；文件被写入/删除后立即失效。
+    """
+    path = STATUS_FILE
     try:
-        status = json.loads(STATUS_FILE.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        st = path.stat()
+        key = (str(path), int(st.st_mtime_ns), int(st.st_size))
+    except OSError:
+        clear_status_cache()
         return None
-    if not isinstance(status, dict):
-        return None
+
+    with _status_cache_lock:
+        cached = _status_cache.get("status") if _status_cache.get("key") == key else None
+    if cached is None:
+        try:
+            status = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            clear_status_cache()
+            return None
+        if not isinstance(status, dict):
+            clear_status_cache()
+            return None
+        try:
+            at_value = float(status.get("at", 0))
+        except (TypeError, ValueError):
+            clear_status_cache()
+            return None
+        if not math.isfinite(at_value):
+            clear_status_cache()
+            return None
+        with _status_cache_lock:
+            _status_cache["key"] = key
+            _status_cache["status"] = status
+        cached = status
+
     try:
-        at = float(status.get("at", 0))
+        at = float(cached.get("at", 0))
     except (TypeError, ValueError):
         return None
     if not math.isfinite(at) or time.time() - at > max_age or (since is not None and at < since):
         return None
-    return status
+    return dict(cached)
 
 
 def reload_config(config) -> bool:
@@ -1718,6 +1773,7 @@ def clear_status() -> None:
         STATUS_FILE.unlink()
     except OSError:
         pass
+    clear_status_cache()
 
 
 def send_control(command: str) -> None:

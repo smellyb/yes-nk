@@ -5,7 +5,8 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import QEvent, Qt, QTimer
+from PySide6.QtGui import QResizeEvent
 from PySide6.QtWidgets import QBoxLayout, QFrame, QLayout, QScrollArea, QWidget
 
 from yes_nk.gui import theme
@@ -121,6 +122,9 @@ class Page(_BaseScrollArea):
 
         self._failed = False
         self._stale = True
+        self._align_dirty = True
+        self._aligned_count = -1
+        self.view.installEventFilter(self)
         self._scoped_timers: list[QTimer] = []
         self._timer = QTimer(self)
         self._timer.setInterval(self.interval)
@@ -176,15 +180,33 @@ class Page(_BaseScrollArea):
         super().showEvent(event)
         if self._applied_theme_mode != theme.current_mode():
             self.apply_style()
+        self._align_dirty = True
         self._page_tick()
         self._timer.start()
         for timer in self._scoped_timers:
             if not timer.isActive():
                 timer.start()
 
+    def eventFilter(self, watched, event) -> bool:
+        view = getattr(self, "view", None)
+        if view is not None and watched is view and event.type() in (
+            QEvent.Type.LayoutRequest,
+            QEvent.Type.ChildAdded,
+            QEvent.Type.ChildRemoved,
+        ):
+            self._align_dirty = True
+        return super().eventFilter(watched, event)
+
+    def resizeEvent(self, event: QResizeEvent) -> None:
+        self._align_dirty = True
+        super().resizeEvent(event)
+
     def _align(self) -> None:
+        if not self._align_dirty:
+            return
+        self._align_dirty = False
         count = len(self.view.findChildren(QWidget))
-        if count != getattr(self, "_aligned_count", -1):
+        if count != self._aligned_count:
             self._aligned_count = count
             align_to_cards(self.body)
 
@@ -197,6 +219,9 @@ class Page(_BaseScrollArea):
 
     def _page_tick(self) -> None:
         try:
+            win = self.window()
+            if win is not None and win.isMinimized():
+                return
             self.refresh()
             self._stale = False
             self._align()

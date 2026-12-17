@@ -335,6 +335,36 @@ class ProgressButton(Button):
     def _now(self) -> int:
         return int(self._clock.elapsed())
 
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        win = self.window()
+        if win is not None and win is not self:
+            win.installEventFilter(self)
+        self._resume_if_working()
+
+    def hideEvent(self, event) -> None:
+        self._frame.stop()
+        win = self.window()
+        if win is not None and win is not self:
+            try:
+                win.removeEventFilter(self)
+            except RuntimeError:
+                pass
+        super().hideEvent(event)
+
+    def _resume_if_working(self) -> None:
+        """恢复显示/从最小化还原后，若仍处于 BUSY 旋转态则重新启动 16ms 帧定时器。"""
+        if self._reduced or not self.isVisible():
+            return
+        win = self.window()
+        if win is not None and win.isMinimized():
+            return
+        if self.state == BUSY:
+            alpha = self.spinner_alpha
+            if alpha.at(self._now()) > 0 or alpha.target > 0:
+                if not self._frame.isActive():
+                    self._frame.start()
+
     def eventFilter(self, watched, event) -> bool:
         if watched is self:
             kind = event.type()
@@ -357,6 +387,10 @@ class ProgressButton(Button):
                 self._aim_scale()
             elif kind == QEvent.Type.EnabledChange:
                 self._aim_scale()
+        elif event.type() == QEvent.Type.WindowStateChange:
+            win = self.window()
+            if win is not None and watched is win:
+                self._resume_if_working()
         return False
 
     def mousePressEvent(self, event) -> None:
@@ -414,6 +448,10 @@ class ProgressButton(Button):
         self._tick()
 
     def _tick(self) -> None:
+        win = self.window()
+        if not self.isVisible() or (win is not None and win.isMinimized()):
+            self._frame.stop()
+            return
         if self._stage is not None:
             self._stage.update()
         else:

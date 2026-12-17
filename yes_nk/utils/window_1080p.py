@@ -9,6 +9,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import sys
+import threading
+import time
 from typing import Optional
 
 BASE_WIDTH = 1920
@@ -17,6 +19,63 @@ TARGET_RATIO = 16.0 / 9.0
 MIN_CLIENT_WIDTH = 1280
 MIN_CLIENT_HEIGHT = 720
 RATIO_TOLERANCE = 0.015  # 允许 ±1.5% 的极小边框误差
+
+PID_NAME_CACHE_TTL_SECONDS = 5.0
+PID_NAME_CACHE_MAX = 256
+_pid_name_cache: dict[tuple[int, int], tuple[float, str]] = {}
+_pid_name_cache_lock = threading.Lock()
+
+
+def clear_pid_name_cache() -> None:
+    """清空 find_nikke_hwnd 的 pid -> 进程名 TTL 缓存（供单测与显式刷新）。"""
+    with _pid_name_cache_lock:
+        _pid_name_cache.clear()
+
+
+def _process_name_cached(psutil_mod: object, pid: int) -> str:
+    """带 TTL 与容量上限的 pid -> 小写进程名查询，避免每秒重复 psutil.Process(pid).name()。
+
+    缓存键包含 ``id(psutil_mod.Process)``：单测替换/修改 psutil.Process 时自动隔离，不会串味。
+    查询异常（进程已退出、AccessDenied 等）按空名负缓存 TTL 秒，避免每轮重复 OpenProcess 失败。
+    """
+    process_cls = getattr(psutil_mod, "Process", None)
+    if process_cls is None:
+        return ""
+    key = (int(pid), id(process_cls))
+    now = time.monotonic()
+    with _pid_name_cache_lock:
+        entry = _pid_name_cache.get(key)
+        if entry is not None and (now - entry[0]) < PID_NAME_CACHE_TTL_SECONDS:
+            return entry[1]
+    try:
+        name = str(process_cls(pid).name() or "").lower()
+    except Exception:
+        name = ""
+    with _pid_name_cache_lock:
+        if len(_pid_name_cache) >= PID_NAME_CACHE_MAX and key not in _pid_name_cache:
+            expired = [
+                k
+                for k, v in _pid_name_cache.items()
+                if (now - v[0]) >= PID_NAME_CACHE_TTL_SECONDS
+            ]
+            for k in expired:
+                _pid_name_cache.pop(k, None)
+            if len(_pid_name_cache) >= PID_NAME_CACHE_MAX:
+                oldest = min(_pid_name_cache, key=lambda k: _pid_name_cache[k][0])
+                _pid_name_cache.pop(oldest, None)
+        _pid_name_cache[key] = (now, name)
+    return name
+
+
+def _is_hung_window(user32: object, hwnd: int) -> bool:
+    """IsHungAppWindow 安全包装：窗口已挂起（不泵消息）时返回 True，避免跨进程等待。"""
+    probe = getattr(user32, "IsHungAppWindow", None)
+    if not callable(probe):
+        return False
+    try:
+        return bool(probe(hwnd))
+    except Exception:
+        return False
 
 
 @dataclass(frozen=True)
@@ -182,7 +241,7 @@ def find_nikke_hwnd(window_title: str = "") -> int:
     custom = str(window_title or "").strip()
     if custom and custom.casefold() not in {"nikke", "胜利女神：新的希望", "auto", "自动", "自动识别"}:
         hwnd = int(user32.FindWindowW(None, custom))
-        if hwnd > 0:
+        if hwnd > 0 and not _is_hung_window(user32, hwnd):
             size = get_window_client_size(hwnd)
             if size and size[0] > 10 and size[1] > 10:
                 return hwnd
@@ -199,6 +258,10 @@ def find_nikke_hwnd(window_title: str = "") -> int:
     def _cb(hwnd: int, _lparam: int) -> bool:
         if not user32.IsWindowVisible(hwnd) or not user32.IsWindowEnabled(hwnd):
             return True
+        # 已挂起（无响应）的窗口不泵消息，跨进程 GetWindowText* 会无限阻塞，
+        # 必须在任何标题/属性查询之前直接跳过（防 GUI 线程 Application Hang 1002）。
+        if _is_hung_window(user32, hwnd):
+            return True
         size = get_window_client_size(hwnd)
         if not size or size[0] <= 10 or size[1] <= 10:
             return True
@@ -209,7 +272,7 @@ def find_nikke_hwnd(window_title: str = "") -> int:
             user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
             if pid.value > 0:
                 try:
-                    exe_match = psutil.Process(pid.value).name().lower() == "nikke.exe"
+                    exe_match = _process_name_cached(psutil, int(pid.value)) == "nikke.exe"
                 except Exception:
                     exe_match = False
 
@@ -230,7 +293,7 @@ def find_nikke_hwnd(window_title: str = "") -> int:
     if not matches:
         for fallback_title in ("胜利女神：新的希望", "NIKKE"):
             hwnd = int(user32.FindWindowW(None, fallback_title))
-            if hwnd > 0:
+            if hwnd > 0 and not _is_hung_window(user32, hwnd):
                 return hwnd
         return 0
     matches.sort(reverse=True)

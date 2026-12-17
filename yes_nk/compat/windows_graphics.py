@@ -134,6 +134,109 @@ def patch_hwnd_capture_target_signature(hwnd_window_class: type) -> None:
     setattr(hwnd_window_class, _HWND_PATCH_MARKER, True)
 
 
+# ---------------------------------------------------------------- exe cache
+# ok 的 HwndWindow 线程每 0.2s 调一次 find_hwnd → EnumWindows，对每个可见顶层窗口调
+# get_exe_by_hwnd → GetWindowThreadProcessId + psutil.Process(pid).name()/exe()/cmdline()。
+# 进程名/路径/cmdline 在数秒内不会变化，这里加一层按 (hwnd, pid) 的 TTL 缓存：
+# pid 每次都现取（user32 调用，极轻），hwnd 被新进程复用时 pid 变化自然换 key。
+
+EXE_CACHE_TTL = 3.0
+EXE_CACHE_MAX_ENTRIES = 512
+_EXE_CACHE_MARKER = "_ok_nk_exe_cache"
+
+
+def _default_pid_of_hwnd(hwnd: Any) -> int:
+    try:
+        import win32process
+
+        _, pid = win32process.GetWindowThreadProcessId(int(hwnd))
+        return int(pid or 0)
+    except Exception:
+        return 0
+
+
+def make_cached_get_exe_by_hwnd(
+    original: Any,
+    ttl: float = EXE_CACHE_TTL,
+    clock: Any = time.monotonic,
+    pid_of_hwnd: Any = None,
+) -> Any:
+    """包装 ``get_exe_by_hwnd(hwnd)``：按 (hwnd, pid) 缓存 ``(name, exe, cmdline)`` ``ttl`` 秒。
+
+    ``clock`` 与 ``pid_of_hwnd`` 可注入，便于单测验证命中/过期。
+    """
+    pid_getter = pid_of_hwnd or _default_pid_of_hwnd
+    cache: dict[tuple[int, int], tuple[float, Any]] = {}
+    lock = threading.Lock()
+
+    def cached_get_exe_by_hwnd(hwnd: Any) -> Any:
+        pid = int(pid_getter(hwnd) or 0)
+        if pid <= 0:
+            return "", "", ""
+        key = (int(hwnd or 0), pid)
+        now = clock()
+        with lock:
+            entry = cache.get(key)
+            if entry is not None and now - entry[0] < ttl:
+                return entry[1]
+        result = original(hwnd)
+        with lock:
+            cache[key] = (now, result)
+            if len(cache) > EXE_CACHE_MAX_ENTRIES:
+                for stale_key in [k for k, v in cache.items() if now - v[0] >= ttl]:
+                    cache.pop(stale_key, None)
+        return result
+
+    setattr(cached_get_exe_by_hwnd, _EXE_CACHE_MARKER, True)
+    setattr(cached_get_exe_by_hwnd, "_ok_nk_exe_cache_ttl", float(ttl))
+    setattr(cached_get_exe_by_hwnd, "_ok_nk_exe_cache_entries", cache)
+    return cached_get_exe_by_hwnd
+
+
+def install_exe_cache_on_module(
+    module: Any,
+    ttl: float = EXE_CACHE_TTL,
+    clock: Any = None,
+    pid_of_hwnd: Any = None,
+) -> bool:
+    """为 ``module.get_exe_by_hwnd`` 安装 TTL 缓存（幂等；模块无该函数时返回 False）。"""
+    original = getattr(module, "get_exe_by_hwnd", None)
+    if original is None:
+        return False
+    if getattr(original, _EXE_CACHE_MARKER, False):
+        return True
+    options: dict[str, Any] = {"ttl": ttl}
+    if clock is not None:
+        options["clock"] = clock
+    if pid_of_hwnd is not None:
+        options["pid_of_hwnd"] = pid_of_hwnd
+    setattr(module, "get_exe_by_hwnd", make_cached_get_exe_by_hwnd(original, **options))
+    return True
+
+
+def install_get_exe_by_hwnd_cache(ttl: float = EXE_CACHE_TTL) -> bool:
+    """为 ``ok.util.window.get_exe_by_hwnd`` 及已加载 ok 模块里的直接引用安装 TTL 缓存（幂等）。"""
+    try:
+        from ok.util import window as ok_window
+    except Exception:
+        return False
+    original = getattr(ok_window, "get_exe_by_hwnd", None)
+    if original is None:
+        return False
+    if not getattr(original, _EXE_CACHE_MARKER, False):
+        install_exe_cache_on_module(ok_window, ttl=ttl)
+    cached = ok_window.get_exe_by_hwnd
+    for module_name, module in list(sys.modules.items()):
+        if module is None or not module_name.startswith("ok"):
+            continue
+        try:
+            if getattr(module, "get_exe_by_hwnd", None) is original:
+                setattr(module, "get_exe_by_hwnd", cached)
+        except Exception:
+            continue
+    return True
+
+
 def _resize_gate(capture: object) -> ResizeStabilityGate:
     gate = getattr(capture, "_ok_nk_resize_gate", None)
     if gate is None:
@@ -307,7 +410,9 @@ def process_next_frame(self, convert: bool) -> tuple[bool, object]:
 # it, and the pool is created, rebuilt and closed under the same lock by the
 # same callers.  No Windows thread ever runs our code or touches a frame.
 
-WGC_PULL_INTERVAL = 0.004
+# 原 0.004（250Hz 忙等）：无新帧时反复唤醒线程空转，D4 实测对 6C/12T 笔记本是明显噪声；
+# 0.012（~83Hz）仍远快于游戏帧间隔，首帧响应不受影响。
+WGC_PULL_INTERVAL = 0.012
 # Frames left in the pool from before a request are thrown away first (they
 # can be seconds old: a full pool keeps its oldest frames).
 WGC_DRAIN_LIMIT = 8
@@ -684,6 +789,7 @@ def enable_windows_10_wgc() -> bool:
     capture_update.windows_graphics_available = _windows_graphics_available
 
     patch_hwnd_capture_target_signature(HwndWindow)
+    install_get_exe_by_hwnd_cache()
     patch_windows_graphics_capture_class(WindowsGraphicsCaptureMethod)
     capture_update._capture_can_produce_frame = _capture_can_produce_visible_frame
     return True

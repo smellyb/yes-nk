@@ -15,6 +15,11 @@ from typing import Any
 
 import numpy as np
 
+try:  # OpenCV 仅用于把 GetDIBits 的 32bpp BGRA 缓冲转成 C 连续 3 通道 BGR；缺失时退回 NumPy
+    import cv2
+except Exception:  # pragma: no cover
+    cv2 = None  # type: ignore[assignment]
+
 try:
     from ok.util.logger import Logger
 
@@ -216,7 +221,14 @@ def _copy_pixels(context: Any, source_dc: int, width: int, height: int, x: int, 
     )
     if lines != height:
         raise OSError(f"GetDIBits read {lines}/{height} rows")
-    return image
+    # 返回 C 连续 3 通道 BGR（与 ok 其它抓帧法一致，alpha 字节本来也恒为 0）：
+    # ok 的 BaseCaptureMethod.get_frame() 只会把 4 通道帧切成 frame[:, :, :3] 的非连续
+    # strided 视图，下游每次 cv2/NumPy 全帧操作都会隐式拷贝整帧 1920×1080×3（实测 ~12 ms）；
+    # 这里一次性用 SIMD cvtColor(BGRA->BGR) 去掉 alpha（实测 ~1.7 ms），base.get_frame()
+    # 的 shape[2] == 4 分支不再触发，FrozenWatch/note_frame/matchTemplate 全部零拷贝消费。
+    if cv2 is not None:
+        return cv2.cvtColor(image, cv2.COLOR_BGRA2BGR)
+    return np.ascontiguousarray(image[..., :3])
 
 
 def capture_by_bitblt(

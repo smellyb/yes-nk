@@ -133,6 +133,42 @@ def _probe_win32_window(window_title: str) -> tuple[int, int, int] | None:
     return None
 
 
+# 无设备管理器/未连接时 ``_probe_win32_window``（EnumWindows + psutil）的轻量 TTL 缓存：
+# 空闲时 install/sidebar/home 三个定时器会在同一秒内重复探测，TTL 内直接复用结果。
+_PROBE_CACHE_TTL = 0.8
+_probe_cache: dict[str, Any] = {"key": None, "at": 0.0, "result": None}
+
+
+def _clear_connection_cache() -> None:
+    """清空游戏窗口探测缓存（测试或窗口状态强制刷新时使用）。"""
+    _probe_cache["key"] = None
+    _probe_cache["at"] = 0.0
+    _probe_cache["result"] = None
+
+
+def _probe_cache_key(window_title: str) -> tuple[Any, ...]:
+    probe = _probe_win32_window
+    return (
+        str(window_title),
+        id(probe),
+        getattr(probe, "__func__", None),
+        id(find_nikke_hwnd),
+        id(get_window_client_size),
+    )
+
+
+def _cached_probe_win32_window(window_title: str) -> tuple[int, int, int] | None:
+    now = time.monotonic()
+    key = _probe_cache_key(window_title)
+    if _probe_cache["key"] == key and now - _probe_cache["at"] < _PROBE_CACHE_TTL:
+        return _probe_cache["result"]
+    result = _probe_win32_window(window_title)
+    _probe_cache["key"] = key
+    _probe_cache["at"] = time.monotonic()
+    _probe_cache["result"] = result
+    return result
+
+
 def game_connection_status(
     window_title: str = "", fallback_res: str = "1920x1080"
 ) -> dict[str, Any]:
@@ -171,7 +207,7 @@ def game_connection_status(
                 "resolution": res,
             }
 
-    probed = _probe_win32_window(window_title)
+    probed = _cached_probe_win32_window(window_title)
     if probed is not None:
         _hwnd, w, h = probed
         res = f"{w}×{h}"

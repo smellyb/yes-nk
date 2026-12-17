@@ -353,6 +353,9 @@ class Text(QLabel):
         self._digits = digits
         self._role = role
         self._full = ""
+        self._raw_text: str | None = None
+        self._role_key: tuple[Any, ...] | None = None
+        self._elide_key: tuple[Any, ...] | None = None
         if role:
             self.setProperty("role", role)
         self.setWordWrap(wrap)
@@ -361,7 +364,19 @@ class Text(QLabel):
         self._apply_weight()
         self.set_text(text)
 
+    def _weight_key(self) -> tuple[Any, ...]:
+        return (
+            self._role,
+            bool(self._digits),
+            theme.body_weight(),
+            int(theme.BOLD_MIN_PX),
+        )
+
     def _apply_weight(self) -> None:
+        key = self._weight_key()
+        if key == self._role_key:
+            return
+        self._role_key = key
         font = QFont(self.font())
         px = _ROLE_PIXEL_SIZES.get(self._role or "", 0)
         if px > 0:
@@ -379,9 +394,13 @@ class Text(QLabel):
 
     def set_text(self, text: str) -> None:
         value = t(str(text))
-        if value == self._full and self.text() in (value, ""):
-            if self.text() == value or not self._elide:
-                return
+        if value == self._raw_text and self._full == value:
+            # 文本未变：非省略标签无需重设；省略标签只在宽度/字体变化时重算。
+            if self._elide:
+                self._apply_elide()
+            elif self.text() != value:
+                self.setText(value)
+            return
         if (
             self._rise is not None
             and self._full
@@ -392,6 +411,7 @@ class Text(QLabel):
             self.setGraphicsEffect(_Rise(self))
             self._rise.go(0.0, animate=False)
             self._rise.go(1.0)
+        self._raw_text = value
         self._full = value
         if self._elide:
             self.setToolTip(value if value else "")
@@ -403,6 +423,8 @@ class Text(QLabel):
         return self._full
 
     def set_role(self, role: str) -> None:
+        if role == self._role and self._role_key == self._weight_key():
+            return
         self._role = role
         set_prop(self, "role", role)
         self._apply_weight()
@@ -456,6 +478,10 @@ class Text(QLabel):
         painter.drawEllipse(QPointF(11.5, self.height() / 2), 3.5, 3.5)
 
     def _apply_elide(self) -> None:
+        key = (self._full, max(0, self.width()), self.font().key())
+        if key == self._elide_key:
+            return
+        self._elide_key = key
         metrics = QFontMetrics(self.font())
         width = max(0, self.width())
         shown = self._full

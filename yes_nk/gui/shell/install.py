@@ -222,6 +222,144 @@ def _hide_old_navigation(window: Any) -> None:
         pass
 
 
+_OLD_OK_TAB_ATTRS = (
+    "start_tab",
+    "onetime_tab",
+    "trigger_tab",
+    "schedule_tab",
+    "schedule_task_tab",
+    "edit_task_tab",
+    "template_tab",
+    "debug_tab",
+    "run_code_tab",
+    "setting_tab",
+    "about_tab",
+    "notification_tab",
+)
+_OLD_OK_TAB_LIST_ATTRS = ("grouped_task_tabs", "global_config_tabs")
+_OLD_OK_TAB_TIMER_ATTRS = ("timer", "rotateTimer", "search_timer")
+
+
+def _silence_hidden_ok_tabs(window: Any) -> int:
+    """停止被 YES-NK Shell 隐藏的旧 ok-script 页签内部仍在空转的 QTimer（返回停止数）。
+
+    旧导航隐藏后页面本身仍留在 stackedWidget 与 window 属性上，其内部定时轮询不会
+    自动停止：TaskTab.timer（1 s，且无 parent）、StatusBar.rotateTimer（50 ms=20 Hz）、
+    ScheduleTaskTab.timer（5 s，无 parent）、EditTaskTab.timer（1 s）等。
+    这里只遍历明确属于旧 ok 页签的控件子树，绝不触碰 YES-NK Shell 自己挂在
+    window/ShellHost 上的定时器、YES-NK 页面（带 _shell_page_key 标记）以及
+    communicate.executor_paused 连接。
+    """
+    try:
+        from PySide6.QtCore import QTimer as _QtTimer
+    except Exception:
+        return 0
+
+    roots: list[Any] = []
+    seen: set[int] = set()
+
+    def _add(obj: Any) -> None:
+        if obj is None:
+            return
+        if isinstance(obj, dict):
+            for item in obj.values():
+                _add(item)
+            return
+        if isinstance(obj, (list, tuple, set)):
+            for item in obj:
+                _add(item)
+            return
+        marker = id(obj)
+        if marker in seen:
+            return
+        seen.add(marker)
+        roots.append(obj)
+
+    for name in _OLD_OK_TAB_ATTRS:
+        try:
+            _add(getattr(window, name, None))
+        except Exception:
+            continue
+    for name in _OLD_OK_TAB_LIST_ATTRS:
+        try:
+            _add(getattr(window, name, None))
+        except Exception:
+            continue
+    try:
+        _add(getattr(window, "imported_tabs", None))
+    except Exception:
+        pass
+
+    # stackedWidget 中除 YES-NK Shell 页面（带 _shell_page_key）外的旧 ok 页，
+    # 覆盖 debug_tab / run_code_tab / 自定义 tab 等未挂到 window 属性上的页。
+    stack = getattr(window, "stackedWidget", None)
+    if stack is not None:
+        try:
+            count = int(stack.count())
+        except Exception:
+            count = 0
+        for index in range(count):
+            try:
+                page = stack.widget(index)
+            except Exception:
+                continue
+            if page is None:
+                continue
+            try:
+                if getattr(page, "_shell_page_key", None) is not None:
+                    continue
+            except Exception:
+                pass
+            _add(page)
+
+    stopped = 0
+    stopped_ids: set[int] = set()
+
+    def _stop(timer: Any) -> None:
+        nonlocal stopped
+        if timer is None or id(timer) in stopped_ids:
+            return
+        stop_fn = getattr(timer, "stop", None)
+        if not callable(stop_fn):
+            return
+        stopped_ids.add(id(timer))
+        try:
+            is_active = getattr(timer, "isActive", None)
+            active = bool(is_active()) if callable(is_active) else True
+        except Exception:
+            active = True
+        try:
+            stop_fn()
+        except Exception:
+            return
+        if active:
+            stopped += 1
+
+    for root in roots:
+        for attr in _OLD_OK_TAB_TIMER_ATTRS:
+            try:
+                _stop(getattr(root, attr, None))
+            except Exception:
+                pass
+        try:
+            for child_attr in ("start_card", "status_bar", "log_window"):
+                child = getattr(root, child_attr, None)
+                if child is not None:
+                    for nested_attr in _OLD_OK_TAB_TIMER_ATTRS:
+                        _stop(getattr(child, nested_attr, None))
+        except Exception:
+            pass
+        try:
+            for timer in root.findChildren(_QtTimer):
+                _stop(timer)
+        except Exception:
+            pass
+
+    if stopped:
+        logger.info("shell: silenced %d hidden ok-script timers", stopped)
+    return stopped
+
+
 def _tidy_title_bar(window: Any) -> None:
     """保留标题栏拖拽与最小化/关闭按钮，隐藏重复的标题文本与图标。"""
     bar = getattr(window, "titleBar", None)
@@ -1566,6 +1704,7 @@ def install_shell(window: Any) -> Any:
             _tidy_title_bar(target_window)
             _use_flat_background(target_window)
             _drop_old_touch_guards(target_window)
+            _silence_hidden_ok_tabs(target_window)
 
             try:
                 from yes_nk.gui import theme as theme_mod

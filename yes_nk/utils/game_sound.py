@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import ctypes
 import json
 import os
@@ -34,14 +35,68 @@ RETRY_SECONDS = 3.0
 # A game opened up to this long before the muted one was found closed still
 # counts as "opened after it" (the tool looks once a second, clocks differ).
 START_SLACK_SECONDS = 5.0
+# How long a process name / window→process lookup is reused, so the once a
+# second tick does not call psutil.Process(pid).name() (opens the process) or
+# user32.GetWindowThreadProcessId every time.
+PROCESS_CACHE_SECONDS = 10.0
+COINIT_MULTITHREADED = 0x0
+S_OK = 0
+S_FALSE = 1
+# 0x80010106: the thread already lives in another apartment (Qt's GUI thread
+# is an STA).  COM is usable there; CoUninitialize must NOT be called for it.
+RPC_E_CHANGED_MODE = -2147417850
+
+_file_cache_lock = threading.Lock()
+_file_cache: dict = {"key": None, "data": {}}
+_process_cache_lock = threading.Lock()
+_name_cache: dict[tuple[int, bool], tuple[float, bool]] = {}
+_hwnd_pid_cache: dict[tuple[int, bool], tuple[float, int]] = {}
+
+
+def _invalidate_read_cache() -> None:
+    with _file_cache_lock:
+        _file_cache["key"] = None
+        _file_cache["data"] = {}
+
+
+def _reset_caches() -> None:
+    """Drop the short-lived read / process caches (tests, after a reset)."""
+    _invalidate_read_cache()
+    with _process_cache_lock:
+        _name_cache.clear()
+        _hwnd_pid_cache.clear()
+
+
+def _prune_cache(cache: dict, now: float) -> None:
+    if len(cache) <= 64:
+        return
+    for key in [key for key, entry in cache.items() if entry[0] <= now]:
+        cache.pop(key, None)
 
 
 def _read() -> dict:
+    """The settings, cached by ``(path, mtime_ns, size)``: the tick runs every
+    second but the JSON only has to be parsed again once the file changed on
+    disk (this tool or the one in 桌面分身).  Callers get their own copy."""
+    path = SETTINGS_FILE
     try:
-        saved = read_json_file(SETTINGS_FILE)
+        stat = os.stat(path)
+    except OSError:
+        _invalidate_read_cache()
+        return {}
+    key = (os.fspath(path), int(stat.st_mtime_ns), int(stat.st_size))
+    with _file_cache_lock:
+        if _file_cache["key"] == key:
+            return copy.deepcopy(_file_cache["data"])
+    try:
+        saved = read_json_file(path)
     except (OSError, ValueError):
         return {}
-    return saved if isinstance(saved, dict) else {}
+    data = saved if isinstance(saved, dict) else {}
+    with _file_cache_lock:
+        _file_cache["key"] = key
+        _file_cache["data"] = data
+    return copy.deepcopy(data)
 
 
 def _write(saved: dict) -> None:
@@ -50,6 +105,10 @@ def _write(saved: dict) -> None:
         write_text_atomic(SETTINGS_FILE, json.dumps(saved))
     except OSError as exc:
         logger.warning(f"game sound: not saved ({exc})")
+    finally:
+        # The next read must see what was just written, even when the new file
+        # kept the same mtime/size within the filesystem's timestamp grain.
+        _invalidate_read_cache()
 
 
 def enabled() -> bool:
@@ -87,18 +146,46 @@ mixer = _Mixer()
 
 
 def pid_of(hwnd: int, include_launcher: bool = False) -> int:
-    """The process of a window (0 when there is none or not on Windows)."""
+    """The process of a window (0 when there is none or not on Windows).
+
+    The answer for a window is reused for ``PROCESS_CACHE_SECONDS``: a window
+    keeps its process for its whole life, and the tick asks once a second.
+    """
     if not hwnd or sys.platform != "win32":
         return 0
+    hwnd = int(hwnd)
+    key = (hwnd, bool(include_launcher))
+    now = time.monotonic()
+    with _process_cache_lock:
+        cached = _hwnd_pid_cache.get(key)
+    if cached is not None and now < cached[0]:
+        return cached[1]
     pid = ctypes.c_ulong(0)
     try:
         ctypes.windll.user32.GetWindowThreadProcessId(ctypes.c_void_p(hwnd), ctypes.byref(pid))
     except Exception:
         return 0
-    return int(pid.value) if _is_game(pid.value, include_launcher=include_launcher) else 0
+    value = int(pid.value) if _is_game(pid.value, include_launcher=include_launcher) else 0
+    with _process_cache_lock:
+        _prune_cache(_hwnd_pid_cache, now)
+        _hwnd_pid_cache[key] = (now + PROCESS_CACHE_SECONDS, value)
+    return value
 
 
 def _is_game(pid: int, include_launcher: bool = False) -> bool:
+    try:
+        pid = int(pid or 0)
+    except (TypeError, ValueError):
+        return False
+    if pid <= 0:
+        return False
+    key = (pid, bool(include_launcher))
+    now = time.monotonic()
+    with _process_cache_lock:
+        cached = _name_cache.get(key)
+    if cached is not None and now < cached[0]:
+        return cached[1]
+    result = False
     try:
         import psutil
         from yes_nk.game_path import DEFAULT_GAME_EXES
@@ -106,24 +193,49 @@ def _is_game(pid: int, include_launcher: bool = False) -> bool:
         allowed = {exe.lower() for exe in DEFAULT_GAME_EXES}
         if include_launcher:
             allowed.add("wegame.exe")
-        return psutil.Process(pid).name().lower() in allowed
+        result = psutil.Process(pid).name().lower() in allowed
+    except Exception:
+        result = False
+    with _process_cache_lock:
+        _prune_cache(_name_cache, now)
+        _name_cache[key] = (now + PROCESS_CACHE_SECONDS, result)
+    return result
+
+
+def _co_initialize() -> bool:
+    """Enter the COM multithreaded apartment for this thread.
+
+    True only when this very call initialized COM for the thread
+    (``S_OK`` / ``S_FALSE``), i.e. when the matching ``CoUninitialize`` is
+    owed.  ``RPC_E_CHANGED_MODE`` means the thread already lives in another
+    apartment (Qt's GUI thread is an STA): COM keeps working there, and
+    ``CoUninitialize`` must never be called on its behalf.
+    """
+    try:
+        hr = int(ctypes.windll.ole32.CoInitializeEx(None, COINIT_MULTITHREADED))
     except Exception:
         return False
+    return hr in (S_OK, S_FALSE)
 
 
 def _with_com(method):
-    """Keep the apartment alive through GetMute/SetMute, including worker exits."""
+    """Keep the apartment alive through GetMute/SetMute, including worker exits.
+
+    Only a thread that actually created the apartment tears it down again;
+    a ``RPC_E_CHANGED_MODE`` answer (the apartment belongs to Qt or another
+    caller) just runs the method and leaves the apartment alone.
+    """
     @wraps(method)
     def call(*args, **kwargs):
-        initialized = False
+        initialized = sys.platform == "win32" and _co_initialize()
         try:
-            if sys.platform == "win32":
-                # RPC_E_CHANGED_MODE means the caller already has an apartment.
-                initialized = ctypes.windll.ole32.CoInitialize(None) in (0, 1)
             return method(*args, **kwargs)
         finally:
             if initialized:
-                ctypes.windll.ole32.CoUninitialize()
+                try:
+                    ctypes.windll.ole32.CoUninitialize()
+                except Exception:
+                    pass
     return call
 
 
@@ -197,10 +309,18 @@ def holding() -> bool:
     return bool(_held["pid"])
 
 
-@_with_com
 def follow(running: bool, pid: int, now: float | None = None) -> None:
     """Called about once a second: mute the game while a run goes, give the
-    sound back when it ends (also when the player turns the setting off)."""
+    sound back when it ends (also when the player turns the setting off).
+
+    Deliberately not wrapped in ``_with_com``: the steady state (the same game
+    already muted, or no game window at all) does no COM work and must not
+    enter/leave an apartment on the Qt GUI thread every second.  Only the
+    actual mute / restore / owed-unmute actions enter COM, and only once
+    they have something to do.
+    """
+    if not pid and not _held["pid"]:
+        return  # no window and nothing held: nothing to mute, restore or owe
     now = time.monotonic() if now is None else now
     with _lock:
         if pid and _closing and pid not in _closing:
@@ -234,6 +354,11 @@ def _owed_for(pid: int, saved: dict) -> bool:
 def _mute(pid: int, now: float) -> None:
     if _retry["pid"] == pid and now < _retry["at"]:
         return
+    _mute_now(pid, now)
+
+
+@_with_com
+def _mute_now(pid: int, now: float) -> None:
     volumes = _volumes(pid)
     if not volumes:
         _retry.update(pid=pid, at=now + RETRY_SECONDS)
@@ -263,7 +388,6 @@ def _mute(pid: int, now: float) -> None:
     logger.info(f"game sound: muted the game while running (pid {pid}, was muted {was_muted})")
 
 
-@_with_com
 def restore() -> None:
     """Give the sound back now (run ended, setting off, tool closing).
 
@@ -275,20 +399,25 @@ def restore() -> None:
         _retry.update(pid=0, at=0.0)
         if not pid:
             return
-        if was_muted:
-            _forget_mark()
-            return
-        volumes = _volumes(pid)
-        if not volumes:
-            # The game closed while muted: its next start opens muted.
-            _owe(pid, time.time())
-            logger.info(f"game sound: game closed while muted (pid {pid}), sound back when it opens")
-            return
-        if not _set_mute(volumes, False):
-            _owe(pid, time.time())
-            return
+        _restore_now(pid, was_muted)
+
+
+@_with_com
+def _restore_now(pid: int, was_muted: bool) -> None:
+    if was_muted:
         _forget_mark()
-        logger.info(f"game sound: sound back (pid {pid})")
+        return
+    volumes = _volumes(pid)
+    if not volumes:
+        # The game closed while muted: its next start opens muted.
+        _owe(pid, time.time())
+        logger.info(f"game sound: game closed while muted (pid {pid}), sound back when it opens")
+        return
+    if not _set_mute(volumes, False):
+        _owe(pid, time.time())
+        return
+    _forget_mark()
+    logger.info(f"game sound: sound back (pid {pid})")
 
 
 def before_close(pids) -> None:
@@ -348,6 +477,11 @@ def _pay_owed(pid: int, now: float) -> None:
         _write(saved)
     if not _owed_for(pid, saved):
         return  # nothing owed, or owed to a game opened later
+    _pay_owed_now(pid, saved)
+
+
+@_with_com
+def _pay_owed_now(pid: int, saved: dict) -> None:
     volumes = _volumes(pid)
     if not volumes:
         return  # opened, no sound yet: look again later
@@ -370,7 +504,6 @@ def _forget_mark() -> dict | None:
     return mark if isinstance(mark, dict) else None
 
 
-@_with_com
 def restore_left_over() -> None:
     """At start: a tool that closed mid-run left the game muted; unmute it."""
     with _lock:
@@ -381,19 +514,24 @@ def restore_left_over() -> None:
         if mark.get("was_muted"):
             _forget_mark()
             return
-        try:
-            pid = int(mark.get("pid") or 0)
-        except (TypeError, ValueError):
-            pid = 0
-        volumes = _volumes(pid) if pid else []
-        if volumes and _set_mute(volumes, False):
-            _forget_mark()
-            logger.info(f"game sound: sound back after the tool closed mid-run (pid {pid})")
-            return
-        # That game is gone (or has no sound now): the next one opens muted;
-        # give it back then.  When it closed is not known.
-        _owe(pid, 0.0)
-        logger.info(f"game sound: game left muted by a closed tool (pid {pid}), sound back when it opens")
+        _restore_left_over_now(mark)
+
+
+@_with_com
+def _restore_left_over_now(mark: dict) -> None:
+    try:
+        pid = int(mark.get("pid") or 0)
+    except (TypeError, ValueError):
+        pid = 0
+    volumes = _volumes(pid) if pid else []
+    if volumes and _set_mute(volumes, False):
+        _forget_mark()
+        logger.info(f"game sound: sound back after the tool closed mid-run (pid {pid})")
+        return
+    # That game is gone (or has no sound now): the next one opens muted;
+    # give it back then.  When it closed is not known.
+    _owe(pid, 0.0)
+    logger.info(f"game sound: game left muted by a closed tool (pid {pid}), sound back when it opens")
 
 
 mute_enabled = enabled

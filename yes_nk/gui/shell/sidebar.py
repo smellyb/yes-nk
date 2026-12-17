@@ -700,6 +700,9 @@ class Sidebar(QWidget):
         super().hideEvent(event)
 
     def _refresh_now(self) -> None:
+        win = self.window()
+        if win is not None and win.isMinimized():
+            return
         self._refresh_badges()
         self.footer.refresh()
 

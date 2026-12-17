@@ -49,6 +49,11 @@ DEFAULT_PROCESS_GRACE_SECONDS = 45.0
 RE_NOTIFY_SECONDS = 60.0
 AUTO_CLICK_SETTLE_SECONDS = 2.0
 AUTO_CLICK_COOLDOWN_SECONDS = 8.0
+# 未点中（没抓到画面 / 没检测到按钮 / 点击未生效）后，隔多久才再抓一次窗口。
+# 原先每个 1s 守卫轮询都会同步调一次 PrintWindow，会持续给 WeGame 的 UI 线程
+# 发同步消息；提高到 3s 既保留重试能力又明显降低频率（点中后的冷却仍按
+# AUTO_CLICK_COOLDOWN_SECONDS 计算）。
+AUTO_CLICK_PROBE_INTERVAL_SECONDS = 3.0
 AUTO_CLICK_MAX_ATTEMPTS = 3
 AUTO_CLICK_DIAG_INTERVAL_SECONDS = 10.0
 
@@ -349,6 +354,15 @@ def capture_window_bgr(win: WeGameWindow) -> Any:
     old_obj = 0
     screen_dc = 0
     try:
+        # PrintWindow is a synchronous cross-process message: against a hung
+        # (not responding) WeGame window it can block this thread for a long
+        # time.  IsHungAppWindow just reads the window's hung flag, so check it
+        # first and simply skip this capture round when the window is hung.
+        try:
+            if bool(user32.IsHungAppWindow(hwnd)):
+                return None
+        except Exception:
+            pass
         src_dc = user32.GetWindowDC(hwnd)
         if not src_dc:
             return None
@@ -1103,6 +1117,7 @@ def wait_for_started_window(
     last_notified_at: float | None = None
     auto_click_attempts = 0
     last_auto_click_at: float | None = None
+    last_auto_click_probe_at: float | None = None
     last_emit_at = start - 2.0
     next_guard_poll_at = start
 
@@ -1149,7 +1164,12 @@ def wait_for_started_window(
                             last_auto_click_at is None
                             or (now - last_auto_click_at >= AUTO_CLICK_COOLDOWN_SECONDS)
                         )
+                        and (
+                            last_auto_click_probe_at is None
+                            or (now - last_auto_click_probe_at >= AUTO_CLICK_PROBE_INTERVAL_SECONDS)
+                        )
                     ):
+                        last_auto_click_probe_at = now
                         clicked = bool(auto_clicker(windows))
                         if clicked:
                             auto_click_attempts += 1

@@ -13,8 +13,10 @@
   等关键动作若画面有变化，可按更短的 `KEY_ACTION_MIN_INTERVAL` 独立存档，否则复用刚入队的最新帧名，
   保证每次操作都能在 `reads.jsonl` 中准确关联到对应画面；
 - 图片缩放、编码、落盘以及 `reads.jsonl` 写入全部由单一后台守护线程从有界队列异步完成，
-  任务线程只做极轻量的采样去重判断；队列满时安全丢弃非关键中间帧并计数，在记录中明确标注降级，
-  绝不阻塞任务线程、绝不无限涨内存，也不留悬空文件名；
+  任务线程只做极轻量的采样去重判断；帧号预占等共享状态只在 `_lock` 内停留 <0.5ms，
+  整帧拷贝在 `_lock` 之外完成（且输入已是 C-contiguous 3 通道时退化为一次 memcpy），
+  不堵塞其他线程的 folder()/session_stats()/stop_recording()。队列满时安全丢弃非关键中间帧并计数，
+  在记录中明确标注降级，绝不阻塞任务线程、绝不无限涨内存，也不留悬空文件名；
 - 每次 `find_one`、`ocr`、`click_box`、`click_relative`、`send_key` 都会往 `reads.jsonl` 追加一行结构化记录。
 """
 
@@ -340,9 +342,47 @@ def _scaled_dims(width: int, height: int) -> tuple[int, int]:
     return new_w, new_h
 
 
+def _frame_to_bgr_contiguous(frame: Any) -> np.ndarray:
+    """把帧准备成独立、C-contiguous 的 3 通道副本（在 ``_lock`` 之外调用）。
+
+    共享 Python（i7-8750H / cv2 5.0.0 / 1920x1080）实测：
+    - 输入已是 C-contiguous 3 通道 uint8：``frame.copy()`` ≈ 1.5ms（纯 memcpy）；
+    - ok ``crop_image`` 裁掉边框后的 3 通道视图（行内像素连续、仅行间有间隙，strides=(full_w*3, 3, 1)）：
+      ``np.array(view, copy=True, order="C")`` 逐行 memcpy ≈ 1.7ms，远快于逐通道拷贝 ≈ 3.7ms；
+    - 4 通道 BGRA：``cv2.cvtColor(frame, COLOR_BGRA2BGR)`` ≈ 1.5ms（即使带行填充的 strided 视图）；
+    - 非连续 3 通道视图（旧抓帧路径的 ``frame[:, :, :3]``，像素间有 stride）：逐通道拷贝 ≈ 4.5ms，
+      远快于 ``np.array(view, copy=True, order="C")`` 的逐像素 gather（≈ 11-13ms）。
+    """
+    shape = frame.shape
+    channels = int(shape[2]) if len(shape) >= 3 else 0
+    if channels == 3 and frame.dtype == np.uint8:
+        if frame.flags["C_CONTIGUOUS"]:
+            return frame.copy()
+        strides = frame.strides
+        if strides[2] == 1 and strides[1] == 3:
+            return np.array(frame, copy=True, order="C")
+    if channels == 4 and frame.dtype == np.uint8 and cv2 is not None:
+        try:
+            return cv2.cvtColor(frame, cv2.COLOR_BGRA2BGR)
+        except Exception:
+            pass
+    if channels >= 3:
+        view = frame[:, :, :3]
+        if view.flags["C_CONTIGUOUS"]:
+            return np.array(view, copy=True, order="C")
+        out = np.empty((shape[0], shape[1], 3), dtype=frame.dtype)
+        out[:, :, 0] = view[:, :, 0]
+        out[:, :, 1] = view[:, :, 1]
+        out[:, :, 2] = view[:, :, 2]
+        return out
+    return np.array(frame[:, :, :3], copy=True, order="C")
+
+
 def _record_frame(kind: str, frame: Any, now: float | None = None) -> tuple[str | None, str | None]:
     """去重/节流判断并在决定保存时拷贝入队；返回 (帧文件名, 降级原因)。
 
+    ``_lock`` 只覆盖“去重/节流判断 + 帧号（文件名）预占”，持锁时间 <0.5ms；耗时的整帧拷贝与
+    入队在锁外完成，不再让其它线程的 ``folder()``/``session_stats()``/``stop_recording()`` 陪等 13ms。
     返回的文件名只可能是已入队（后台必定落盘，除非写盘失败由写线程降级标注）的名字或 None，
     不会返回因队列满而被丢弃的帧名，避免 reads.jsonl 出现悬空引用。
     """
@@ -375,27 +415,47 @@ def _record_frame(kind: str, frame: Any, now: float | None = None) -> tuple[str 
         out_w, out_h = _scaled_dims(int(shape[1]), int(shape[0]))
         ext = _frame_format()
         name = f"{seq:05d}_{out_w}x{out_h}.{ext}"
-        try:
-            # 仅在真正决定保存该帧时才做不可变拷贝；跳过/节流帧不拷贝整帧。
-            image = np.array(frame[:, :, :3], copy=True, order="C")
-        except Exception:
-            return last_name, "copy_failed"
-        job = {
-            "dir_key": target_dir,
-            "path": target_dir / name,
-            "name": name,
-            "image": image,
-            "format": ext,
-            "key": is_key,
-        }
-        if not _queue.put_frame(job, key=is_key):
-            _state["dropped"] = int(_state["dropped"]) + 1
-            return last_name, "queue_full"
+        # 预占帧号与文件名：并发调用者立刻看到新名字（节流窗口内复用），且不会分到同一个帧号。
+        previous = (last, last_name, float(_state["last_frame_at"]))
         _state["count"] = seq
         _state["thumb"] = thumb
         _state["name"] = name
         _state["last_frame_at"] = stamp
-        return name, None
+
+    def _rollback() -> None:
+        # 只有仍是本次预占的那一格才回滚，避免覆盖并发期间别人新预占的帧。
+        if _state["dir"] != target_dir or _state["name"] != name:
+            return
+        _state["count"] = seq - 1
+        _state["thumb"], _state["name"], _state["last_frame_at"] = previous
+
+    # ---- 以下均在 _lock 之外：耗时拷贝/转换不阻塞其它线程 ----
+    try:
+        # 仅在真正决定保存该帧时才做不可变拷贝；跳过/节流帧不拷贝整帧。
+        image = _frame_to_bgr_contiguous(frame)
+    except Exception:
+        with _lock:
+            _rollback()
+        return last_name, "copy_failed"
+    job = {
+        "dir_key": target_dir,
+        "path": target_dir / name,
+        "name": name,
+        "image": image,
+        "format": ext,
+        "key": is_key,
+    }
+    with _lock:
+        if _state["dir"] != target_dir:
+            # 拷贝期间会话被 stop_recording()/切换：丢弃本帧并撤销预占，不向已停止的会话写盘。
+            _rollback()
+            return last_name, None
+        enqueued = _queue.put_frame(job, key=is_key)
+        if not enqueued:
+            _rollback()
+            _state["dropped"] = int(_state["dropped"]) + 1
+            return last_name, "queue_full"
+    return name, None
 
 
 def frame_name(frame: Any) -> str | None:
@@ -450,7 +510,28 @@ def flush(timeout: float = FLUSH_TIMEOUT) -> bool:
         return False
 
 
+def _instance_attr_without_descriptor(obj: Any, name: str) -> Any:
+    """只从实例 ``__dict__`` 读普通字段，绝不触发类上的 ``@property``/描述符。
+
+    ok 的 ``TaskExecutor.frame``（以及 ``BaseTask.frame``）是阻塞 property：
+    ``paused=True`` 时 getter 会 ``while self.paused: sleep(1)`` 死循环卡死调用线程，
+    因此不能用 ``getattr(executor, "frame")``。测试替身（``SimpleNamespace(frame=img)`` 或
+    ``executor.frame = img`` 的 stub）把帧放在实例 ``__dict__`` 里，本函数安全兼容它们。
+    """
+    try:
+        namespace = obj.__dict__
+    except Exception:
+        return None
+    if isinstance(namespace, dict):
+        return namespace.get(name)
+    return None
+
+
 def _resolve_task_frame(task: Any, explicit: Any = None) -> Any:
+    """取当前帧：显式传入 > executor._frame > executor 普通字段 frame > executor.nullable_frame()。
+
+    绝不访问阻塞属性 ``executor.frame`` / ``task.frame``（ok 的 ``@property`` 在 paused 时会死循环）。
+    """
     if explicit is not None:
         return explicit
     executor = getattr(task, "executor", None)
@@ -458,10 +539,32 @@ def _resolve_task_frame(task: Any, explicit: Any = None) -> Any:
         frame = getattr(executor, "_frame", None)
         if frame is not None:
             return frame
-        frame = getattr(executor, "frame", None)
+        frame = _instance_attr_without_descriptor(executor, "frame")
         if frame is not None:
             return frame
-    return getattr(task, "frame", None)
+        nullable_frame = getattr(executor, "nullable_frame", None)
+        if callable(nullable_frame):
+            try:
+                frame = nullable_frame()
+            except Exception:
+                frame = None
+            if frame is not None:
+                return frame
+    frame = getattr(task, "_frame", None)
+    if frame is not None:
+        return frame
+    frame = _instance_attr_without_descriptor(task, "frame")
+    if frame is not None:
+        return frame
+    nullable_frame = getattr(task, "nullable_frame", None)
+    if callable(nullable_frame):
+        try:
+            frame = nullable_frame()
+        except Exception:
+            frame = None
+        if frame is not None:
+            return frame
+    return None
 
 
 def _wrap_find_one(task_class: type[Any]) -> None:

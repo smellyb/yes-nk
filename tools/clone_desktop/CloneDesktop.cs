@@ -1395,7 +1395,9 @@ static class Program
                 try { ocx.AdvancedSettings7.EnableCredSspSupport = true; } catch { }
 
                 // RDP presentation/transport tuning (must be applied before Connect()).
-                // PerformanceFlags (IMsRdpClientAdvancedSettings::PerformanceFlags, MSDN bit values):
+                // PerformanceFlags (IMsRdpClientAdvancedSettings::PerformanceFlags, MSDN bit values).
+                // The mask is mixed: TS_PERF_DISABLE_* bits are 1 = turn that effect OFF, while
+                // TS_PERF_ENABLE_* bits are 1 = turn that effect ON.
                 //   0x00000001 TS_PERF_DISABLE_WALLPAPER
                 //              No desktop wallpaper in the clone (always covered by windows,
                 //              yet wallpaper pixels are encoded and cached by RDP).
@@ -1407,8 +1409,8 @@ static class Program
                 //   0x00000008 TS_PERF_DISABLE_THEMING
                 //              Disable themes - intentionally NOT set: keep normal window
                 //              theming so the tool and game never fall back to classic look.
-                //   0x00000010 TS_PERF_ENABLE_ENHANCED_GRAPHICS
-                //              Enhanced graphics (reserved in MS-RDPBCGR) - not set.
+                //   0x00000010 TS_PERF_ENABLE_ENHANCED_GRAPHICS (MS-RDPBCGR: PERF_RESERVED1,
+                //              unused/reserved, ignored by the server) - not set.
                 //   0x00000020 TS_PERF_DISABLE_CURSOR_SHADOW
                 //              No cursor shadow: one less translucent bitmap re-sent on
                 //              every mouse move.
@@ -1418,14 +1420,17 @@ static class Program
                 //              Font smoothing (ClearType) - intentionally NOT set: without it
                 //              text edge pixels change less between frames, cutting RDP deltas.
                 //   0x00000100 TS_PERF_ENABLE_DESKTOP_COMPOSITION
-                //              Desktop composition (DWM) - MUST be set: the game's WGC
-                //              window/screen capture inside a Win10/11 child session relies on
-                //              DWM composition (present redirection); Win8+ remote desktop
-                //              also always keeps DWM on.  Never clear this bit.
+                //              Desktop composition (DWM).  Kept only for 32bpp compatibility:
+                //              the flag is valid only for 32-bit colour (ocx.ColorDepth = 32
+                //              above provides it).  It is NOT a hard requirement: since Windows 8
+                //              DWM composition is always on and cannot be disabled, so the game's
+                //              WGC capture in a child session does not depend on this bit.
                 //   0x40000000 TS_PERF_DEFAULT_NONPERFCLIENT_SETTING
                 //              Internal default for old clients - not set.
                 //   0x80000000 TS_PERF_RESERVED1
                 //              Reserved - not set.
+                //              (0x00000200 is not a defined PerformanceFlags bit in either the
+                //              ActiveX documentation or MS-RDPBCGR - never use it.)
                 // Total 0x00000167 = wallpaper + full-window drag + menu animations +
                 // cursor shadow + cursor blinking disabled, desktop composition enabled,
                 // theming and font smoothing left at default.
@@ -1437,17 +1442,86 @@ static class Program
                     Log("rdp performance flags: 0x" + RdpPerformanceFlags.ToString("X"));
                 }
                 catch (Exception ex) { Log("rdp performance flags skipped: " + ex.Message); }
-                // Persistent bitmap cache and RDP compression: repeated tiles (icons, text,
-                // desktop chrome) come from cache / compress better, lowering per-frame
-                // encode cost and bandwidth.  Old IMsTscAdvancedSettings spells the property
+                // Make the flags above actually reach the server: the control defaults to
+                // NetworkConnectionType = 7 (CONNECTION_TYPE_AUTODETECT) with bandwidth detection
+                // on, and per MS-RDPBCGR 2.2.1.11.1.1.1 the server SHOULD ignore performanceFlags
+                // when the client asks for autodetect and supports netchar autodetection.  Pin
+                // the connection type to LAN (6) and switch autodetection off.  On MsRdpClient9
+                // IMsRdpClientAdvancedSettings7 is AdvancedSettings8 (NetworkConnectionType) and
+                // IMsRdpClientAdvancedSettings8 is AdvancedSettings9 (BandwidthDetection).
+                bool networkTypeSet = false;
+                bool bandwidthDetectionOff = false;
+                try { ocx.AdvancedSettings8.NetworkConnectionType = 6; networkTypeSet = true; }
+                catch (Exception ex) { Log("rdp network type skipped: " + ex.Message); }
+                try { ocx.AdvancedSettings9.BandwidthDetection = false; bandwidthDetectionOff = true; }
+                catch (Exception ex) { Log("rdp bandwidth detection skipped: " + ex.Message); }
+                if (networkTypeSet && bandwidthDetectionOff)
+                    Log("rdp network type: 6, bandwidth detection: false");
+                // Audio: the control default AudioRedirectionMode = 0 (AUDIO_MODE_REDIRECT,
+                // "bring to this computer") encodes every sound of the clone and ships it over
+                // the RDP audio virtual channel.  On a localhost child session that is pure
+                // encode/decode work with nothing to gain, so use 2 = AUDIO_MODE_NONE
+                // ("do not play").  The property is documented on IMsRdpClientAdvancedSettings5
+                // (AdvancedSettings6 on MsRdpClient9); the control's IDispatch also exposes it
+                // through AdvancedSettings2, so fall back to that.
+                try
+                {
+                    ocx.AdvancedSettings6.AudioRedirectionMode = 2;
+                    Log("rdp audio redirection mode: 2");
+                }
+                catch
+                {
+                    try
+                    {
+                        ocx.AdvancedSettings2.AudioRedirectionMode = 2;
+                        Log("rdp audio redirection mode: 2");
+                    }
+                    catch (Exception ex) { Log("rdp audio redirection mode skipped: " + ex.Message); }
+                }
+                // Clipboard redirection is deliberately left at the control default (true).
+                // CloneDesktop never touches the clipboard itself, but YES-NK runs inside the
+                // clone and its diagnostic pages copy a summary / a long image to the clipboard
+                // (problem_page.py, problem_image.py, debug_page.py); those copies only reach
+                // the user's main desktop through RDP clipboard redirection.  Do not disable it.
+                // Persistent bitmap cache: repeated tiles (icons, text, desktop chrome) come
+                // from the local cache.  Old IMsTscAdvancedSettings spells the property
                 // BitmapPeristence (typo shipped by Microsoft); try both spellings.
                 try { ocx.AdvancedSettings2.BitmapPersistence = 1; }
                 catch { try { ocx.AdvancedSettings.BitmapPeristence = 1; } catch { } }
-                try { ocx.AdvancedSettings2.Compress = 1; }
-                catch { try { ocx.AdvancedSettings.Compress = 1; } catch { } }
+                // RDP bulk compression: the control default leaves it on (Compress=1), but it only
+                // compresses RDP transport PDUs (the graphics bitmaps are already encoded by the
+                // RDP codec) and on a localhost loopback there is no bandwidth to save, so it
+                // just burns CPU on both sides.  Turn it off before connecting.
+                bool compressOff = false;
+                try { ocx.AdvancedSettings2.Compress = 0; compressOff = true; }
+                catch
+                {
+                    try { ocx.AdvancedSettings.Compress = 0; compressOff = true; }
+                    catch (Exception ex) { Log("rdp compression off skipped: " + ex.Message); }
+                }
+                if (compressOff) Log("rdp compress: 0");
                 object yes = true;
                 var ext = (IMsRdpExtendedSettings)rdp.Ocx;
                 ext.put_Property("ConnectToChildSession", ref yes);
+                // Loopback frame-buffer redirection: this computer is both the client and the
+                // server, so the control can share the frame buffer memory between the two
+                // sessions instead of encoding, copying and decoding every frame.  Official
+                // IMsRdpExtendedSettings property; must be set before Connect().
+                try
+                {
+                    object fb = true;
+                    ext.put_Property("EnableFrameBufferRedirection", ref fb);
+                    Log("rdp frame buffer redirection: true");
+                }
+                catch (Exception ex) { Log("rdp frame buffer redirection skipped: " + ex.Message); }
+                // Client-side hardware-assisted graphics decoding (write-only property).
+                try
+                {
+                    object hw = true;
+                    ext.put_Property("EnableHardwareMode", ref hw);
+                    Log("rdp hardware mode: true");
+                }
+                catch (Exception ex) { Log("rdp hardware mode skipped: " + ex.Message); }
                 try
                 {
                     object scale100 = (uint)100;

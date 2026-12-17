@@ -525,7 +525,7 @@ def task_xml(
     <RunOnlyIfIdle>false</RunOnlyIfIdle>
     <WakeToRun>{wake}</WakeToRun>
     <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
-    <Priority>5</Priority>
+    <Priority>4</Priority>
   </Settings>
   <Actions Context="Author">
     <Exec>

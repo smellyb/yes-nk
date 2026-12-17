@@ -747,11 +747,30 @@ def _safe_sweep() -> None:
 
 
 def _capture_live_frame() -> Any:
-    """从执行器已有缓存帧取图；绝不调用 capture_method.get_frame()。
+    """从执行器已有缓存帧取图；绝不调用 capture_method.get_frame()，也绝不访问 executor.frame。
 
-    抓图帧锁（get_frame_lock）可能被后台任务长时间持有，Qt GUI 主线程一旦
-    兜底同步 get_frame() 就会卡死（Event ID 1002）。这里只读取最新的缓存帧引用。
+    两类阻塞必须同时规避（均会导致 Qt GUI 主线程卡死、Windows Application Hang 1002）：
+    1. 抓图帧锁（get_frame_lock）可能被后台任务长时间持有，不能同步 get_frame()；
+    2. ok ``TaskExecutor.frame`` 是阻塞 ``@property``（``while self.paused: self.sleep(1)``，
+       分身等待 WeGame/游戏窗口期间 paused 恒为 True），``getattr(executor, "frame", None)``
+       会直接触发 getter 把 GUI 主线程永久卡进死循环。
+    这里只读非阻塞缓存：先确认 executor 未处于 paused，再走 ``nullable_frame()`` 或
+    直接读取 ``_frame`` 实例属性（绝不触碰 ``frame`` property）。
     """
+    executor = None
+    try:
+        executor = data.executor()
+    except Exception as exc:
+        _warn_limited("live.executor_frame", exc)
+        executor = None
+    if executor is not None:
+        try:
+            # paused=True（等待 WeGame/游戏窗口期间）时 executor.frame 必阻塞，直接放弃。
+            if bool(getattr(executor, "paused", False)):
+                return None
+        except Exception:
+            pass
+
     frame = None
     try:
         from yes_nk.gui.live_screenshot import _recent_executor_frame
@@ -763,17 +782,25 @@ def _capture_live_frame() -> Any:
     if frame is not None:
         return frame
 
-    # 兼容部分 fake/旧执行器直接挂载 frame 帧缓存的场景。
+    # 兼容部分 fake/旧执行器直接挂载 _frame 帧缓存的场景。
+    if executor is None:
+        return None
     try:
-        executor = data.executor()
-        if executor is not None:
-            last = float(getattr(executor, "_last_frame_time", 0) or 0)
-            fresh = last <= 0 or (time.time() - last) <= max(LIVE_FRAME_AGE, 1.0)
-            if fresh:
-                for attr in ("frame", "_frame"):
-                    candidate = getattr(executor, attr, None)
-                    if candidate is not None and hasattr(candidate, "shape"):
-                        return candidate
+        last = float(getattr(executor, "_last_frame_time", 0) or 0)
+        fresh = last <= 0 or (time.time() - last) <= max(LIVE_FRAME_AGE, 1.0)
+        if not fresh:
+            return None
+        candidate = None
+        nullable = getattr(executor, "nullable_frame", None)
+        if callable(nullable):
+            try:
+                candidate = nullable()
+            except Exception:
+                candidate = None
+        if candidate is None:
+            candidate = getattr(executor, "_frame", None)
+        if candidate is not None and hasattr(candidate, "shape"):
+            return candidate
     except Exception as exc:
         _warn_limited("live.executor_frame", exc)
     return None
@@ -985,6 +1012,21 @@ def front_is_ours() -> bool:
 # --------------------------------------------------------------- clone loops
 
 
+def install_in_clone() -> bool:
+    """分身进程启动早期的进程级调优（幂等，失败静默）：关闭 Windows EcoQoS 后台降频。
+
+    与 ``yes_nk.utils.eco_qos.disable_eco_qos()`` 协作；该模块可能尚未落盘或
+    API 不可用，故延迟导入并用宽泛 try/except 吞掉一切异常，不影响分身启动与单测。
+    """
+    try:
+        from yes_nk.utils.eco_qos import disable_eco_qos
+
+        return bool(disable_eco_qos())
+    except Exception as exc:
+        logger.debug(f"clone: eco_qos disable skipped ({exc})")
+        return False
+
+
 def _safe_poll() -> None:
     try:
         poll_pending_job()
@@ -1016,6 +1058,7 @@ def start_clone_loops(parent_qobject: Any = None) -> list[Any]:
     """在分身内且 PySide6 可用时启动状态发布、任务轮询、实时画面与清理定时器。"""
     if not clone.in_clone():
         return []
+    install_in_clone()
     try:
         from PySide6.QtCore import QTimer
     except ImportError:

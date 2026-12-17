@@ -50,7 +50,8 @@ class CloneDesktopSourceTests(unittest.TestCase):
         self.assertEqual(raw.count(b"\n"), raw.count(b"\r\n"), "CloneDesktop.cs 必须保持 CRLF")
         text = raw.decode("utf-8-sig")
 
-        # PerformanceFlags 常量位组合：关闭壁纸/拖拽全窗/菜单动画/光标阴影/光标闪烁，必须启用 DWM 合成
+        # PerformanceFlags 常量位组合：关闭壁纸/拖拽全窗/菜单动画/光标阴影/光标闪烁；
+        # 0x100 仅作 32bpp 兼容保留（Win8+ DWM 合成本来恒开且不可关，不是 WGC 硬依赖）
         match = re.search(r"const int RdpPerformanceFlags\s*=\s*([^;]+);", text)
         self.assertIsNotNone(match, "未找到 RdpPerformanceFlags 常量")
         expr = match.group(1)
@@ -61,7 +62,7 @@ class CloneDesktopSourceTests(unittest.TestCase):
         self.assertTrue(flags & 0x00000004, "应关闭菜单动画")
         self.assertTrue(flags & 0x00000020, "应关闭光标阴影")
         self.assertTrue(flags & 0x00000040, "应关闭光标闪烁")
-        self.assertTrue(flags & 0x00000100, "必须保留 TS_PERF_ENABLE_DESKTOP_COMPOSITION (DWM/WGC)")
+        self.assertTrue(flags & 0x00000100, "0x100 仅作 32bpp 兼容保留（Win8+ DWM 恒开，非 WGC 硬依赖）")
         self.assertFalse(flags & 0x00000008, "不应禁用主题")
         self.assertFalse(flags & 0x00000080, "不应启用字体平滑")
         self.assertEqual(flags, 0x00000167)
@@ -69,7 +70,38 @@ class CloneDesktopSourceTests(unittest.TestCase):
         self.assertIn("ocx.AdvancedSettings2.PerformanceFlags = RdpPerformanceFlags", text)
         self.assertIn("BitmapPersistence", text)
         self.assertIn("BitmapPeristence", text)
-        self.assertIn("Compress = 1", text)
+        # 回环传输优化（Fix-R2-1）：Compress 关闭（默认 1 对回环是纯 CPU 开销）、固定 LAN
+        # 连接类型并关带宽探测（否则服务端可能忽略 performanceFlags）、关音频重定向、
+        # 开帧缓冲重定向/硬件模式；这些属性都必须在 ocx.Connect() 之前设置。
+        connect_pos = text.index("ocx.Connect();")
+        self.assertIn("ocx.AdvancedSettings2.Compress = 0", text)
+        self.assertIn("ocx.AdvancedSettings.Compress = 0", text)
+        self.assertNotIn("Compress = 1", text)
+        self.assertLess(text.index("ocx.AdvancedSettings2.Compress = 0"), connect_pos)
+        self.assertIn("ocx.AdvancedSettings8.NetworkConnectionType = 6", text)
+        self.assertLess(text.index("ocx.AdvancedSettings8.NetworkConnectionType = 6"), connect_pos)
+        self.assertIn("ocx.AdvancedSettings9.BandwidthDetection = false", text)
+        self.assertLess(text.index("ocx.AdvancedSettings9.BandwidthDetection = false"), connect_pos)
+        self.assertIn('Log("rdp network type: 6, bandwidth detection: false")', text)
+        self.assertIn('ext.put_Property("EnableFrameBufferRedirection", ref fb)', text)
+        self.assertLess(text.index('ext.put_Property("EnableFrameBufferRedirection"'), connect_pos)
+        self.assertIn('ext.put_Property("EnableHardwareMode", ref hw)', text)
+        self.assertLess(text.index('ext.put_Property("EnableHardwareMode"'), connect_pos)
+        self.assertIn("ocx.AdvancedSettings6.AudioRedirectionMode = 2", text)
+        self.assertIn("ocx.AdvancedSettings2.AudioRedirectionMode = 2", text)
+        self.assertLess(text.index("AudioRedirectionMode = 2"), connect_pos)
+        self.assertIn('Log("rdp compress: 0")', text)
+        self.assertIn('Log("rdp audio redirection mode: 2")', text)
+        self.assertIn('Log("rdp frame buffer redirection: true")', text)
+        self.assertIn('Log("rdp hardware mode: true")', text)
+        # 剪贴板重定向保持控件默认（true）：分身内诊断页“复制诊断摘要/长图”靠它同步到主桌面
+        self.assertNotIn("RedirectClipboard = false", text)
+        self.assertIn("Clipboard redirection is deliberately left at the control default (true)", text)
+        # 0x100 注释须准确：不得再声称是 WGC/DWM 硬依赖（Win8+ DWM 恒开，仅 32bpp 兼容）
+        self.assertNotIn("MUST be set: the game's WGC", text)
+        self.assertNotIn("Never clear this bit", text)
+        self.assertIn("DWM composition is always on and cannot be disabled", text)
+        self.assertIn("NOT a hard requirement", text)
         # 保留 SmartSizing 贴合主屏
         self.assertIn("ocx.AdvancedSettings2.SmartSizing = true", text)
         # 登录成功且稳定连接后跳过每 2 秒 EnumWindows

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import copy
 import json
+import os
 import threading
 from contextlib import contextmanager
 
@@ -28,31 +30,70 @@ _lock = threading.Lock()
 WS_EX_TRANSPARENT = 0x20
 GWL_EXSTYLE = -20
 
+_read_cache_lock = threading.Lock()
+_read_cache: dict = {"key": None, "data": {}}
+
+
+def _invalidate_read_cache() -> None:
+    with _read_cache_lock:
+        _read_cache["key"] = None
+        _read_cache["data"] = {}
+
 
 def _read() -> dict:
+    """Read the settings; reused while ``(path, mtime_ns, size)`` is unchanged.
+
+    The HUD asks for show/pinned/offset many times a second, so the JSON is
+    only parsed again when the file really changed (the tool in 桌面分身
+    shares this configs folder).  Writes below drop the cache at once, and
+    each caller gets its own copy to edit.
+    """
+    path = SETTINGS_FILE
     try:
-        saved = read_json_file(SETTINGS_FILE)
+        stat = os.stat(path)
+    except OSError:
+        _invalidate_read_cache()
+        return {}
+    key = (os.fspath(path), int(stat.st_mtime_ns), int(stat.st_size))
+    with _read_cache_lock:
+        if _read_cache["key"] == key:
+            return copy.deepcopy(_read_cache["data"])
+    try:
+        saved = read_json_file(path)
     except (OSError, ValueError):
         return {}
-    return saved if isinstance(saved, dict) else {}
+    data = saved if isinstance(saved, dict) else {}
+    with _read_cache_lock:
+        _read_cache["key"] = key
+        _read_cache["data"] = data
+    return copy.deepcopy(data)
 
 
-def enabled() -> bool:
-    """Read from the file each time: the tool in 桌面分身 shares the configs
-    folder, so turning it off outside reaches the run inside at once."""
-    return bool(_read().get(SHOW_KEY, False))
-
-
-def set_enabled(on: bool) -> None:
+def _write(saved: dict) -> None:
     from yes_nk.compat.safe_json import write_text_atomic
 
-    saved = _read()
-    saved[SHOW_KEY] = bool(on)
     try:
         SETTINGS_FILE.parent.mkdir(parents=True, exist_ok=True)
         write_text_atomic(SETTINGS_FILE, json.dumps(saved))
     except OSError as exc:
         logger.warning(f"game status bar: setting not saved ({exc})")
+    finally:
+        # The next read must see this write even if mtime/size came out the
+        # same within the filesystem's timestamp grain.
+        _invalidate_read_cache()
+
+
+def enabled() -> bool:
+    """Whether the HUD is shown over the game (cached by file mtime/size:
+    the tool in 桌面分身 shares the configs folder, so a change made there
+    still reaches the run inside at once)."""
+    return bool(_read().get(SHOW_KEY, False))
+
+
+def set_enabled(on: bool) -> None:
+    saved = _read()
+    saved[SHOW_KEY] = bool(on)
+    _write(saved)
 
 
 PIN_KEY = "pinned"
@@ -74,15 +115,9 @@ def offset() -> tuple[int, int]:
 
 
 def _save(**values) -> None:
-    from yes_nk.compat.safe_json import write_text_atomic
-
     saved = _read()
     saved.update(values)
-    try:
-        SETTINGS_FILE.parent.mkdir(parents=True, exist_ok=True)
-        write_text_atomic(SETTINGS_FILE, json.dumps(saved))
-    except OSError as exc:
-        logger.warning(f"game status bar: setting not saved ({exc})")
+    _write(saved)
 
 
 def set_pinned(on: bool) -> None:

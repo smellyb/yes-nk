@@ -9,6 +9,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace as NS
 from unittest import mock
 
 import cv2
@@ -569,6 +570,159 @@ class FrameRecorderPerfTests(unittest.TestCase):
             fname = row["frame"]
             self.assertIsInstance(fname, str)
             self.assertTrue((session / fname).is_file())
+
+
+class _PausedBlockingExecutor:
+    """模拟 paused=True 的真实 ok TaskExecutor：``.frame`` 是阻塞 property，这里一访问就抛错。"""
+
+    def __init__(self, frame: object = None) -> None:
+        self._frame = frame
+        self.paused = True
+        self.frame_reads = 0
+
+    def nullable_frame(self):
+        return self._frame
+
+    @property
+    def frame(self):
+        self.frame_reads += 1
+        raise AssertionError("frame_recorder 不得访问 executor.frame 阻塞属性")
+
+
+class _PausedBlockingTask:
+    """模拟 ok BaseTask.frame（property 转发 executor.frame）的任务替身，同时带动作方法供包装器测试。"""
+
+    def __init__(self, executor: object) -> None:
+        self.executor = executor
+        self.name = "阻塞属性测试任务"
+        self.frame_reads = 0
+
+    @property
+    def frame(self):
+        self.frame_reads += 1
+        raise AssertionError("frame_recorder 不得访问 task.frame 阻塞属性")
+
+    def find_one(self, feature_name, *args, **kwargs):
+        return None
+
+    def ocr(self, *args, **kwargs):
+        return []
+
+    def click_box(self, box, *args, **kwargs):
+        return None
+
+    def click_relative(self, x, y, *args, **kwargs):
+        return None
+
+    def send_key(self, key, *args, **kwargs):
+        return None
+
+
+class FrameRecorderBlockingFrameTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmp.name)
+        frame_recorder.stop_recording(timeout=5.0)
+
+    def tearDown(self) -> None:
+        frame_recorder.stop_recording(timeout=5.0)
+        self._tmp.cleanup()
+
+    def test_resolve_task_frame_never_touches_blocking_properties(self) -> None:
+        executor = _PausedBlockingExecutor()
+        task = _PausedBlockingTask(executor)
+        # paused=True 且 _frame=None：安全返回 None，绝不触发 executor.frame / task.frame property
+        self.assertIsNone(frame_recorder._resolve_task_frame(task))
+        self.assertEqual((executor.frame_reads, task.frame_reads), (0, 0))
+
+        # _frame 有缓存帧：直接返回 _frame
+        frame = _variant(_base_frame(640, 360), 1)
+        executor._frame = frame
+        self.assertIs(frame_recorder._resolve_task_frame(task), frame)
+        self.assertEqual((executor.frame_reads, task.frame_reads), (0, 0))
+
+        # explicit 优先
+        explicit = _variant(_base_frame(640, 360), 2)
+        self.assertIs(frame_recorder._resolve_task_frame(task, explicit), explicit)
+        self.assertEqual((executor.frame_reads, task.frame_reads), (0, 0))
+
+        # 普通实例字段的测试替身仍兼容：SimpleNamespace(frame=img)
+        plain_task = NS(executor=NS(_frame=None, frame=explicit), name="普通替身")
+        self.assertIs(frame_recorder._resolve_task_frame(plain_task), explicit)
+        # 直接带 .frame 实例字段的 task（无 executor）也兼容
+        self.assertIs(frame_recorder._resolve_task_frame(NS(frame=explicit)), explicit)
+
+        # 只有 nullable_frame() 可用的 executor
+        class _NullableOnly:
+            def __init__(self) -> None:
+                self.calls = 0
+
+            def nullable_frame(self):
+                self.calls += 1
+                return frame
+
+        nullable_only = _NullableOnly()
+        self.assertIs(frame_recorder._resolve_task_frame(NS(executor=nullable_only)), frame)
+        self.assertEqual(nullable_only.calls, 1)
+
+        # nullable_frame() 抛异常：吞掉并安全返回 None（不向上冒泡、不触发 .frame）
+        class _NullableRaises:
+            def nullable_frame(self):
+                raise RuntimeError("boom")
+
+        self.assertIsNone(frame_recorder._resolve_task_frame(NS(executor=_NullableRaises())))
+
+    def test_wrapped_actions_and_note_never_touch_blocking_frame_property(self) -> None:
+        rec_root = self.tmp / "blocking"
+        session = frame_recorder.start_recording(rec_root)
+        executor = _PausedBlockingExecutor()
+        task = _PausedBlockingTask(executor)
+        frame_recorder._wrap_find_one(_PausedBlockingTask)
+        frame_recorder._wrap_ocr(_PausedBlockingTask)
+        frame_recorder._wrap_click_box(_PausedBlockingTask)
+        frame_recorder._wrap_click_relative(_PausedBlockingTask)
+        frame_recorder._wrap_send_key(_PausedBlockingTask)
+
+        # 1) paused=True 且无缓存帧：包装后的动作不阻塞不抛错，照常写行（frame=None）
+        task.find_one("feature_x")
+        task.ocr()
+        task.click_box("btn")
+        task.click_relative(0.5, 0.5)
+        task.send_key("ESC")
+        self.assertEqual((executor.frame_reads, task.frame_reads), (0, 0))
+        self.assertTrue(frame_recorder.flush(5.0))
+        rows = _read_rows(session)
+        self.assertEqual(
+            [row["kind"] for row in rows],
+            ["find_one", "ocr", "click_box", "click_relative", "send_key"],
+        )
+        self.assertTrue(all(row["frame"] is None for row in rows))
+
+        # 2) executor._frame 有缓存帧：不碰 .frame property 也能录到帧并落盘
+        executor._frame = _variant(_base_frame(640, 360), 3)
+        task.find_one("feature_y")
+        self.assertEqual((executor.frame_reads, task.frame_reads), (0, 0))
+        self.assertTrue(frame_recorder.flush(5.0))
+        rows = _read_rows(session)
+        last = rows[-1]
+        self.assertEqual(last["kind"], "find_one")
+        self.assertIsInstance(last["frame"], str)
+        self.assertTrue((session / last["frame"]).is_file())
+
+        # 3) 只带普通实例字段 executor.frame 的替身（现有 _StandaloneExecutorStub 风格）仍能取到帧
+        plain_frame = _variant(_base_frame(640, 360), 4)
+        stub_executor = NS(_frame=None, frame=plain_frame)
+        frame_recorder.note(
+            "click_box",
+            frame_recorder._resolve_task_frame(NS(executor=stub_executor, name="普通替身")),
+            task="普通替身",
+            target="t",
+        )
+        self.assertTrue(frame_recorder.flush(5.0))
+        rows = _read_rows(session)
+        self.assertEqual(rows[-1]["kind"], "click_box")
+        self.assertIsInstance(rows[-1]["frame"], str)
+        self.assertTrue((session / rows[-1]["frame"]).is_file())
 
 
 if __name__ == "__main__":

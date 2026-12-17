@@ -21,16 +21,20 @@ import threading
 import time
 import types
 import unittest
+import json
 from pathlib import Path
 from unittest import mock
 
 import cv2
 import numpy as np
+from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QApplication, QWidget
 
 from yes_nk.gui.shell import clone_flow, data
+from yes_nk.gui.shell import install as shell_install
 from yes_nk.tasks import run_report
 from yes_nk.utils import desktop_clone as clone
+from yes_nk.utils import window_1080p
 
 
 class _FakeExecutor:
@@ -40,6 +44,34 @@ class _FakeExecutor:
         self.current_task: object | None = None
         self._frame = None
         self._last_frame_time = 0.0
+
+
+class _PausedBlockingExecutor(_FakeExecutor):
+    """模拟真实 ok TaskExecutor：paused=True 时访问 .frame 会卡死，这里直接抛错。"""
+
+    def __init__(self, paused: bool = True) -> None:
+        super().__init__()
+        self.paused = bool(paused)
+        self.frame_reads = 0
+
+    def nullable_frame(self):
+        return self._frame
+
+    @property
+    def frame(self):
+        self.frame_reads += 1
+        raise AssertionError("GUI 线程不得访问 executor.frame 阻塞属性")
+
+
+class _FakeStack:
+    def __init__(self, pages: list[object]) -> None:
+        self._pages = list(pages)
+
+    def count(self) -> int:
+        return len(self._pages)
+
+    def widget(self, index: int):
+        return self._pages[index]
 
 
 class _FakeOg:
@@ -195,6 +227,91 @@ class CloneFlowPerfTests(unittest.TestCase):
             self.assertFalse(clone_flow._running_now())
             clone_flow._last_live["running"] = True
             self.assertTrue(clone_flow._running_now())
+
+    def test_paused_executor_frame_property_is_never_touched(self) -> None:
+        executor = _PausedBlockingExecutor(paused=True)
+        data.set_og_override(_FakeOg(executor))
+        clone_flow._last_live.update({"running": True, "frame": None, "own_at": 0.0})
+
+        # paused=True（等待 WeGame/游戏窗口期间）：直接安全返回 None，绝不触发 .frame getter
+        self.assertIsNone(clone_flow._capture_live_frame())
+        self.assertFalse(clone_flow.publish_live_frame())
+        self.assertFalse(clone_flow.publish_live_frame(wait=False))
+        self.assertEqual(executor.frame_reads, 0)
+
+        # paused=False 且已有缓存帧：正常取到帧并完成编码写盘，仍不触碰 .frame
+        frame = np.full((360, 640, 3), 120, dtype=np.uint8)
+        executor.paused = False
+        executor._frame = frame
+        executor._last_frame_time = time.time()
+        self.assertIs(clone_flow._capture_live_frame(), frame)
+        live_file = self.tmp / "clone-live.jpg"
+        with mock.patch.object(clone, "LIVE_FILE", live_file):
+            self.assertTrue(clone_flow.publish_live_frame())
+        self.assertTrue(live_file.is_file())
+        self.assertEqual(executor.frame_reads, 0)
+
+    def test_install_in_clone_disables_eco_qos_and_swallows_errors(self) -> None:
+        with mock.patch(
+            "yes_nk.utils.eco_qos.disable_eco_qos", return_value=True
+        ) as m_disable:
+            self.assertTrue(clone_flow.install_in_clone())
+        m_disable.assert_called_once_with()
+        with mock.patch(
+            "yes_nk.utils.eco_qos.disable_eco_qos",
+            side_effect=RuntimeError("eco_qos boom"),
+        ):
+            self.assertFalse(clone_flow.install_in_clone())
+
+    def test_silence_hidden_ok_tabs_stops_only_legacy_ok_timers(self) -> None:
+        window_host = QWidget()
+        old_start = QWidget()
+        old_one = QWidget()
+        yes_page = QWidget()
+        yes_page._shell_page_key = "home"
+        child_timer = QTimer(old_start)
+        child_timer.start(50)
+        old_one_timer = QTimer()  # 无 parent，模拟 TaskTab.timer / ScheduleTaskTab.timer
+        old_one_timer.start(5000)
+        old_one.timer = old_one_timer
+        yes_timer = QTimer(yes_page)
+        yes_timer.start(250)
+        yes_attr_timer = QTimer()
+        yes_attr_timer.start(1000)
+        yes_page.timer = yes_attr_timer
+        shell_timer = QTimer(window_host)
+        shell_timer.start(1000)
+        def _safe_stop(timer: QTimer) -> None:
+            try:
+                timer.stop()
+            except RuntimeError:
+                pass
+
+        def _safe_close(widget: QWidget) -> None:
+            try:
+                widget.close()
+            except RuntimeError:
+                pass
+
+        for timer in (child_timer, old_one_timer, yes_timer, yes_attr_timer, shell_timer):
+            self.addCleanup(_safe_stop, timer)
+        for widget in (window_host, old_start, old_one, yes_page):
+            self.addCleanup(_safe_close, widget)
+        window_stub = types.SimpleNamespace(
+            start_tab=old_start,
+            onetime_tab=old_one,
+            stackedWidget=_FakeStack([old_start, old_one, yes_page]),
+            live_timer=shell_timer,
+        )
+
+        stopped = shell_install._silence_hidden_ok_tabs(window_stub)
+        self.assertGreaterEqual(stopped, 2)
+        self.assertFalse(child_timer.isActive())
+        self.assertFalse(old_one_timer.isActive())
+        # YES-NK 页面（带 _shell_page_key）与 window/ShellHost 自身定时器不受影响
+        self.assertTrue(yes_timer.isActive())
+        self.assertTrue(yes_attr_timer.isActive())
+        self.assertTrue(shell_timer.isActive())
 
     # ----------------------------------------------------------------- sweep
 
@@ -433,6 +550,191 @@ class CloneFlowPerfTests(unittest.TestCase):
             joined = " | ".join(str(call.args[0]) for call in m_warn.call_args_list)
             for needle in ("poll boom", "live boom", "sweep boom"):
                 self.assertIn(needle, joined)
+
+
+class DesktopCloneIpcCacheTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmp.name)
+        clone.clear_status_cache()
+
+    def tearDown(self) -> None:
+        clone.clear_status_cache()
+        self._tmp.cleanup()
+
+    def test_read_status_caches_by_stat_and_invalidates_on_change(self) -> None:
+        status_path = self.tmp / "clone-status.json"
+        now = time.time()
+        read_calls = 0
+        real_read_text = Path.read_text
+
+        def counting_read_text(path_self, *args, **kwargs):
+            nonlocal read_calls
+            read_calls += 1
+            return real_read_text(path_self, *args, **kwargs)
+
+        with (
+            mock.patch.object(clone, "STATUS_FILE", status_path),
+            mock.patch.object(Path, "read_text", counting_read_text),
+        ):
+            clone.write_status({"at": now, "running": True, "stage": "a"})
+            first = clone.read_status()
+            second = clone.read_status()
+            self.assertEqual(read_calls, 1, "mtime_ns/size 未变时不应重复 read_text")
+            assert first is not None and second is not None
+            self.assertTrue(first["running"])
+            self.assertTrue(second["running"])
+            self.assertIsNot(first, second, "应返回浅拷贝避免调用方污染缓存")
+            first["running"] = False
+            self.assertTrue(clone.read_status()["running"])
+            self.assertEqual(read_calls, 1)
+
+            # 外部直接写入改变 size/mtime_ns 后缓存立即失效
+            status_path.write_text(
+                json.dumps({"at": now, "running": False, "stage": "b-外部更新"}),
+                encoding="utf-8",
+            )
+            updated = clone.read_status()
+            self.assertIsNotNone(updated)
+            assert updated is not None
+            self.assertFalse(updated["running"])
+            self.assertEqual(read_calls, 2)
+
+        # 过期仍按当前 time.time() 实时判定：缓存命中不绕过 max_age
+        stale_path = self.tmp / "stale-status.json"
+        stale_path.write_text(
+            json.dumps({"at": time.time() - 30.0, "running": True}), encoding="utf-8"
+        )
+        with mock.patch.object(clone, "STATUS_FILE", stale_path):
+            self.assertIsNone(clone.read_status(max_age=5.0))
+            self.assertIsNone(clone.read_status(max_age=5.0))
+            clone.write_status({"at": time.time(), "running": True})
+            self.assertIsNotNone(clone.read_status(max_age=5.0))
+
+    def test_processes_in_session_requests_exe_only_for_name_matches(self) -> None:
+        class _Proc:
+            def __init__(self, pid: int, name: str) -> None:
+                self.info = {"pid": pid, "name": name}
+                self.exe_calls = 0
+
+            def exe(self) -> str:
+                self.exe_calls += 1
+                return rf"C:\Apps\{self.info['name']}"
+
+        unrelated = _Proc(10, "chrome.exe")
+        wrong_session = _Proc(11, "nikke.exe")
+        match = _Proc(20, "NIKKE.exe")
+        fields_seen: list[tuple[str, ...]] = []
+
+        def fake_process_iter(attrs):
+            fields_seen.append(tuple(attrs))
+            return [unrelated, wrong_session, match]
+
+        fake_psutil = types.SimpleNamespace(process_iter=fake_process_iter)
+        with (
+            mock.patch.dict(sys.modules, {"psutil": fake_psutil}),
+            mock.patch.object(clone, "current_session_id", return_value=7),
+            mock.patch.object(clone, "_session_of", side_effect=lambda pid: 7 if pid != 11 else 3),
+        ):
+            hits = clone.processes_in_session({"nikke.exe"})
+        self.assertEqual(fields_seen, [("pid", "name")])
+        self.assertEqual(unrelated.exe_calls, 0)
+        self.assertEqual(wrong_session.exe_calls, 0)
+        self.assertEqual(match.exe_calls, 1)
+        self.assertEqual(
+            hits, [{"pid": 20, "name": "NIKKE.exe", "exe": r"C:\Apps\NIKKE.exe"}]
+        )
+
+
+class Window1080pHungSkipTests(unittest.TestCase):
+    def setUp(self) -> None:
+        window_1080p.clear_pid_name_cache()
+
+    def tearDown(self) -> None:
+        window_1080p.clear_pid_name_cache()
+
+    def test_find_nikke_hwnd_skips_hung_windows_and_caches_pid_name(self) -> None:
+        if sys.platform != "win32":
+            self.skipTest("windows-only EnumWindows path")
+        import ctypes
+
+        hwnd_hung, hwnd_ok = 101, 202
+        pid_hung, pid_ok = 5001, 5002
+        hung_checks: list[int] = []
+        text_calls: list[tuple[str, int]] = []
+        process_calls: list[int] = []
+
+        class _FakeUser32:
+            def IsWindowVisible(self, hwnd):
+                return True
+
+            def IsWindowEnabled(self, hwnd):
+                return True
+
+            def IsHungAppWindow(self, hwnd):
+                hung_checks.append(hwnd)
+                return hwnd == hwnd_hung
+
+            def EnumWindows(self, cb, lparam):
+                for hwnd in (hwnd_hung, hwnd_ok):
+                    if not cb(hwnd, lparam):
+                        break
+                return 1
+
+            def GetWindowThreadProcessId(self, hwnd, ptr):
+                pid = pid_hung if hwnd == hwnd_hung else pid_ok
+                try:
+                    ptr._obj.value = pid
+                except Exception:
+                    ctypes.cast(ptr, ctypes.POINTER(ctypes.c_ulong)).contents.value = pid
+                return 1
+
+            def GetWindowTextLengthW(self, hwnd):
+                text_calls.append(("len", hwnd))
+                return len("胜利女神：新的希望")
+
+            def GetWindowTextW(self, hwnd, buf, size):
+                text_calls.append(("text", hwnd))
+                buf.value = "胜利女神：新的希望"
+                return len(buf.value)
+
+            def FindWindowW(self, cls, title):
+                return 0
+
+        class _FakeProcess:
+            def __init__(self, pid):
+                self.pid = pid
+                process_calls.append(pid)
+
+            def name(self):
+                return "other.exe"
+
+        fake_psutil = types.SimpleNamespace(Process=_FakeProcess)
+        sizes = {hwnd_hung: (1920, 1080), hwnd_ok: (1280, 720)}
+        with (
+            mock.patch.object(
+                ctypes, "windll", types.SimpleNamespace(user32=_FakeUser32()), create=True
+            ),
+            mock.patch.dict(sys.modules, {"psutil": fake_psutil}),
+            mock.patch.object(
+                window_1080p,
+                "get_window_client_size",
+                side_effect=lambda hwnd: sizes.get(hwnd),
+            ),
+        ):
+            first = window_1080p.find_nikke_hwnd("")
+            second = window_1080p.find_nikke_hwnd("")
+
+        self.assertEqual(first, hwnd_ok)
+        self.assertEqual(second, hwnd_ok)
+        # 挂起窗口在任何标题/进程查询前即被跳过
+        self.assertIn(hwnd_hung, hung_checks)
+        self.assertNotIn(("len", hwnd_hung), text_calls)
+        self.assertNotIn(("text", hwnd_hung), text_calls)
+        self.assertNotIn(pid_hung, process_calls)
+        # 正常窗口按标题匹配；5s TTL 缓存让第二次调用复用 pid -> name
+        self.assertEqual(text_calls.count(("text", hwnd_ok)), 2)
+        self.assertEqual(process_calls, [pid_ok])
 
 
 if __name__ == "__main__":

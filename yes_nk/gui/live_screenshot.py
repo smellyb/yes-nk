@@ -135,11 +135,21 @@ def create_live_screenshot_widget(parent: Any = None) -> Any:
                 max(1, round(self.width() * dpr)),
                 max(1, round(self.height() * dpr)),
             )
-            scaled = pixmap.scaled(
-                target,
-                Qt.AspectRatioMode.KeepAspectRatio,
-                Qt.TransformationMode.SmoothTransformation,
-            )
+            # 抓图 worker 已按预览框物理像素尺寸做过 INTER_AREA 缩放时，这里直接贴图，
+            # 不再在 GUI 线程每 120ms 对整幅图做 SmoothTransformation 重采样。
+            if (
+                pixmap.width() <= target.width()
+                and pixmap.height() <= target.height()
+                and target.width() - pixmap.width() <= 1
+                and target.height() - pixmap.height() <= 1
+            ):
+                scaled = pixmap
+            else:
+                scaled = pixmap.scaled(
+                    target,
+                    Qt.AspectRatioMode.KeepAspectRatio,
+                    Qt.TransformationMode.SmoothTransformation,
+                )
             scaled.setDevicePixelRatio(dpr)
             self.setText("")
             self.setPixmap(scaled)
@@ -366,6 +376,16 @@ def create_live_screenshot_widget(parent: Any = None) -> Any:
             dark_hint = " · 警告:疑似黑屏" if luma < 2.0 else ""
             return img, f"{w}×{h} 原生 · {mname} · 均亮 {luma:.1f}{dark_hint}"
 
+        def _preview_pixel_size(self) -> tuple[int, int] | None:
+            """当前预览框的物理像素尺寸（仅 GUI 线程调用），交给抓图 worker 预先缩放。"""
+            preview = self.preview
+            width = int(preview.width())
+            height = int(preview.height())
+            if width <= 0 or height <= 0:
+                return None
+            dpr = max(1.0, float(preview.devicePixelRatioF() or 1.0))
+            return max(1, round(width * dpr)), max(1, round(height * dpr))
+
         def _request_frame(self, force: bool = False) -> None:
             if not self._active and not force:
                 return
@@ -375,8 +395,10 @@ def create_live_screenshot_widget(parent: Any = None) -> Any:
                 self._restart_capture_executor()
             self._capture_pending = True
             self._capture_pending_at = time.time()
+            # 在 GUI 线程读取预览框尺寸，把缩放放到 worker 线程的 _capture_image(fit) 里做。
+            fit = self._preview_pixel_size()
             try:
-                fut = self._capture_executor.submit(self._capture_image, None)
+                fut = self._capture_executor.submit(self._capture_image, fit)
             except RuntimeError:
                 self._capture_pending = False
                 return

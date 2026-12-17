@@ -180,7 +180,8 @@ class CallCard(QWidget):
         )
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
-        self.setStyleSheet(theme.style_sheet())
+        self._style_sheet = theme.style_sheet()
+        self.setStyleSheet(self._style_sheet)
         theme.on_theme_changed(self, self._apply_style)
 
         self.panel = Panel(self)
@@ -223,12 +224,19 @@ class CallCard(QWidget):
         self._timer.setInterval(1000)
         self._timer.timeout.connect(guarded("call_card.elapsed", self._refresh_elapsed))
 
+    def _sync_style(self) -> None:
+        """仅当主题样式确实变化时才 setStyleSheet（避免每次 set_call 重解析整份全局 QSS）。"""
+        sheet = theme.style_sheet()
+        if sheet == self._style_sheet:
+            return
+        self._style_sheet = sheet
+        self.setStyleSheet(sheet)
+
     def _apply_style(self) -> None:
-        if self.isVisible():
-            self.setStyleSheet(theme.style_sheet())
+        self._sync_style()
 
     def set_call(self, title: str, message: str) -> None:
-        self.setStyleSheet(theme.style_sheet())
+        self._sync_style()
         self.title.set_text(title)
         self.body.set_text(message)
         self.dismissed = False
