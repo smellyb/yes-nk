@@ -1380,6 +1380,12 @@ static class Program
                 try { ocx.AdvancedSettings2.RDPPort = RdpPort(); } catch { }
                 ocx.DesktopWidth = DesktopWidth;
                 ocx.DesktopHeight = DesktopHeight;
+                // Keep SmartSizing: the clone session always renders at 1920x1080
+                // and the control scales that frame into this window.  The window
+                // itself is clamped to 1000..1600 x 620..940 inside the primary
+                // screen's working area, so it never spills off a 1080p display;
+                // scaling happens only on the presenting side and adds no extra
+                // repaints inside the clone (capture stays at 1920x1080).
                 try { ocx.AdvancedSettings2.SmartSizing = true; } catch { }
                 // Reconnecting must not pull the keyboard away from what the user is doing.
                 try { ocx.AdvancedSettings2.GrabFocusOnConnect = false; } catch { }
@@ -1387,6 +1393,58 @@ static class Program
                 // Alt+Tab and other Windows keys go into the clone while its window has focus (as BetterGI).
                 try { ocx.SecuredSettings2.KeyboardHookMode = 1; } catch { }
                 try { ocx.AdvancedSettings7.EnableCredSspSupport = true; } catch { }
+
+                // RDP presentation/transport tuning (must be applied before Connect()).
+                // PerformanceFlags (IMsRdpClientAdvancedSettings::PerformanceFlags, MSDN bit values):
+                //   0x00000001 TS_PERF_DISABLE_WALLPAPER
+                //              No desktop wallpaper in the clone (always covered by windows,
+                //              yet wallpaper pixels are encoded and cached by RDP).
+                //   0x00000002 TS_PERF_DISABLE_FULLWINDOWDRAG
+                //              While dragging a window only its outline moves; the whole
+                //              window contents are not re-encoded on every mouse move.
+                //   0x00000004 TS_PERF_DISABLE_MENUANIMATIONS
+                //              No menu fade/expand animations (many small dirty rects).
+                //   0x00000008 TS_PERF_DISABLE_THEMING
+                //              Disable themes - intentionally NOT set: keep normal window
+                //              theming so the tool and game never fall back to classic look.
+                //   0x00000010 TS_PERF_ENABLE_ENHANCED_GRAPHICS
+                //              Enhanced graphics (reserved in MS-RDPBCGR) - not set.
+                //   0x00000020 TS_PERF_DISABLE_CURSOR_SHADOW
+                //              No cursor shadow: one less translucent bitmap re-sent on
+                //              every mouse move.
+                //   0x00000040 TS_PERF_DISABLE_CURSORSETTINGS
+                //              No cursor blinking: no periodic caret repaint.
+                //   0x00000080 TS_PERF_ENABLE_FONT_SMOOTHING
+                //              Font smoothing (ClearType) - intentionally NOT set: without it
+                //              text edge pixels change less between frames, cutting RDP deltas.
+                //   0x00000100 TS_PERF_ENABLE_DESKTOP_COMPOSITION
+                //              Desktop composition (DWM) - MUST be set: the game's WGC
+                //              window/screen capture inside a Win10/11 child session relies on
+                //              DWM composition (present redirection); Win8+ remote desktop
+                //              also always keeps DWM on.  Never clear this bit.
+                //   0x40000000 TS_PERF_DEFAULT_NONPERFCLIENT_SETTING
+                //              Internal default for old clients - not set.
+                //   0x80000000 TS_PERF_RESERVED1
+                //              Reserved - not set.
+                // Total 0x00000167 = wallpaper + full-window drag + menu animations +
+                // cursor shadow + cursor blinking disabled, desktop composition enabled,
+                // theming and font smoothing left at default.
+                const int RdpPerformanceFlags =
+                    0x00000001 | 0x00000002 | 0x00000004 | 0x00000020 | 0x00000040 | 0x00000100;
+                try
+                {
+                    ocx.AdvancedSettings2.PerformanceFlags = RdpPerformanceFlags;
+                    Log("rdp performance flags: 0x" + RdpPerformanceFlags.ToString("X"));
+                }
+                catch (Exception ex) { Log("rdp performance flags skipped: " + ex.Message); }
+                // Persistent bitmap cache and RDP compression: repeated tiles (icons, text,
+                // desktop chrome) come from cache / compress better, lowering per-frame
+                // encode cost and bandwidth.  Old IMsTscAdvancedSettings spells the property
+                // BitmapPeristence (typo shipped by Microsoft); try both spellings.
+                try { ocx.AdvancedSettings2.BitmapPersistence = 1; }
+                catch { try { ocx.AdvancedSettings.BitmapPeristence = 1; } catch { } }
+                try { ocx.AdvancedSettings2.Compress = 1; }
+                catch { try { ocx.AdvancedSettings.Compress = 1; } catch { } }
                 object yes = true;
                 var ext = (IMsRdpExtendedSettings)rdp.Ocx;
                 ext.put_Property("ConnectToChildSession", ref yes);
@@ -1499,9 +1557,18 @@ static class Program
                 // Again every poll: the setting may have changed, and Windows
                 // puts every button back when Explorer restarts.
                 followTray();
-                string boxText = CloseRdpDialogs(form.Handle, !everConnected && last == 2);
-                if (boxText != null) rdpBoxText = boxText;
                 int state = (int)ocx.Connected;  // 0 disconnected, 1 connected, 2 connecting
+                // CloseRdpDialogs enumerates every top-level window on the desktop
+                // and opens each process to check its name.  It is only needed
+                // before the first sign-in (Windows' credential box) and while the
+                // connection is down/reconnecting (Remote Desktop's own error box).
+                // Once signed in and steadily connected (state == 1), skip the
+                // whole EnumWindows sweep instead of running it every 2 seconds.
+                if (!(everConnected && state == 1))
+                {
+                    string boxText = CloseRdpDialogs(form.Handle, !everConnected && state == 2);
+                    if (boxText != null) rdpBoxText = boxText;
+                }
                 if (state != last)
                 {
                     string extra = "";

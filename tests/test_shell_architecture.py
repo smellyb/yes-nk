@@ -138,10 +138,18 @@ class ShellArchitectureTests(unittest.TestCase):
         self.assertEqual(bound, [g])
 
         fake_window = object()
-        with mock.patch("yes_nk.gui.shell.install.install_shell", return_value="SHELL_OK") as m_install:
+        with mock.patch("yes_nk.gui.shell.install.install_shell", return_value="SHELL_OK") as m_install, \
+             mock.patch("yes_nk.compat.taskbar_icon.apply_to_main_window", return_value=True) as m_taskbar:
             res = g.on_show_main_window(fake_window)
         self.assertEqual(res, "SHELL_OK")
         m_install.assert_called_once_with(fake_window)
+        m_taskbar.assert_called_once_with(fake_window)
+
+        from yes_nk.compat import taskbar_icon
+
+        # 进程内无 QApplication 上下文时（例如本文件单独运行）必须安全早退，
+        # 不能在构造 QIcon 时触发 Qt 原生 fail-fast 崩溃。
+        self.assertFalse(taskbar_icon.apply_to_main_window(object()))
 
     def test_run_history_game_day_boundary_and_mtime_refresh(self) -> None:
         # 2026-11-23 03:59:00+08:00 属于前一个游戏日 2026-11-22（04:00 UTC+8 = 05:00 UTC+9 切日）

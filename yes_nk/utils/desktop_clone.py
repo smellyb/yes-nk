@@ -965,6 +965,24 @@ def _sign_in_tasks_once() -> frozenset[str]:
     return frozenset(sign_in_task_programs())
 
 
+@functools.lru_cache(maxsize=1)
+def _startup_programs_once() -> frozenset[str]:
+    """Read once per run: the clone's 5 s sweep needs one startup snapshot.
+
+    ``startup_programs()`` itself stays uncached so callers that need the live
+    registry/shortcut view (write_startup_list, tests) keep their behaviour;
+    ``close_startup_programs()`` uses this cached view instead of re-reading
+    Run keys and Startup shortcuts every 5 seconds.
+    """
+    return frozenset(startup_programs())
+
+
+def clear_startup_cache() -> None:
+    """Drop the cached startup-program / sign-in-task snapshots (used by tests)."""
+    _startup_programs_once.cache_clear()
+    _sign_in_tasks_once.cache_clear()
+
+
 def close_startup_programs() -> list[str]:
     """In the clone, close the programs Windows started at sign-in (Leo, 2026-10-03).
 
@@ -977,7 +995,7 @@ def close_startup_programs() -> list[str]:
         import psutil
     except ImportError:
         return []
-    startup = startup_programs()
+    startup = _startup_programs_once()
     tasks = _sign_in_tasks_once()
     windows_dir = os.path.normcase(os.environ.get("SystemRoot", r"C:\Windows"))
     own = _session_of(os.getpid())

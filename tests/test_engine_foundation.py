@@ -1542,10 +1542,12 @@ class RunNotifyTests(_TempCase):
         self.assertEqual(run_notify.last_result()[1], "err1；err2")
 
     def test_after_problem_once_per_day_and_maintenance(self) -> None:
+        day1 = "2026-12-16"
+        next_day = "2026-12-17"
         run_notify.set_enabled(True)
         run_notify.set_sendkey("SCT1234567890")
         calls: list[tuple] = []
-        with mock.patch.object(
+        with mock.patch.object(run_notify, "game_day_key", return_value=day1), mock.patch.object(
             run_notify, "send", side_effect=lambda k, t, b: calls.append((k, t, b)) or ""
         ):
             self.assertTrue(run_notify.after_problem("登录卡住了", start=lambda go: go()))
@@ -1556,12 +1558,14 @@ class RunNotifyTests(_TempCase):
 
         # Persisted problem_day blocks even after process-level state reset.
         self._reset_problem()
-        with mock.patch.object(run_notify, "send", return_value="") as send_mock:
+        with mock.patch.object(run_notify, "game_day_key", return_value=day1), mock.patch.object(
+            run_notify, "send", return_value=""
+        ) as send_mock:
             self.assertFalse(run_notify.after_problem("又一次", start=lambda go: go()))
             self.assertFalse(send_mock.called)
 
         # Next game day sends again.
-        with mock.patch.object(run_notify, "game_day_key", return_value="2026-12-17"), mock.patch.object(
+        with mock.patch.object(run_notify, "game_day_key", return_value=next_day), mock.patch.object(
             run_notify, "send", return_value=""
         ) as send_mock:
             self._reset_problem()
@@ -1570,7 +1574,7 @@ class RunNotifyTests(_TempCase):
 
         # An unstarted report does not repeat the problem message today.
         self._reset_problem()
-        with mock.patch.object(run_notify, "game_day_key", return_value="2026-12-17"):
+        with mock.patch.object(run_notify, "game_day_key", return_value=next_day):
             self.assertFalse(
                 run_notify.after_run(
                     {"rows": [], "ended": "setup", "started": time.time(), "finished": time.time() + 1},
@@ -1586,6 +1590,8 @@ class RunNotifyTests(_TempCase):
         run_notify.set_webhook_url("https://example.com/hook")
         captured: list[dict] = []
         with mock.patch.object(
+            run_notify, "game_day_key", return_value=next_day
+        ), mock.patch.object(
             run_notify,
             "send_webhook",
             side_effect=lambda url, payload: captured.append(payload) or "",

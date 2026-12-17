@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -146,17 +147,27 @@ class DebugToolsTests(unittest.TestCase):
             task.executor.frame = frame_a
             task.ocr(frame=frame_a, name="probe_box")
             task.ocr(frame=frame_same, name="probe_box_same")
+            # 录帧默认有 MIN_FRAME_INTERVAL(0.5s) 节流：等待窗口过去再切换到新画面 frame_b
+            time.sleep(frame_recorder.MIN_FRAME_INTERVAL + 0.05)
             task.executor.frame = frame_b
             hit = task.find_one("lobby_ark_icon", frame=frame_b)
             task.click_box(hit)
             task.click_relative(0.66, 0.54)
             task.send_key("ESC")
 
-        pngs = sorted(session_dir.glob("*.png"))
-        self.assertEqual(len(pngs), 2)
+        # 录帧为异步后台写盘：先停止录制排空队列，再断言落盘文件与 reads.jsonl
+        frame_recorder.stop_recording()
+        jpgs = sorted(session_dir.glob("*.jpg"))
+        self.assertEqual(len(jpgs), 2)
         jsonl_lines = (session_dir / "reads.jsonl").read_text(encoding="utf-8").splitlines()
         self.assertGreaterEqual(len(jsonl_lines), 6)
         parsed = [json.loads(line) for line in jsonl_lines]
+        jpg_names = {p.name for p in jpgs}
+        referenced_frames = {row["frame"] for row in parsed}
+        self.assertTrue(referenced_frames)
+        self.assertTrue(referenced_frames.issubset(jpg_names))
+        for frame_file in referenced_frames:
+            self.assertTrue((session_dir / frame_file).is_file())
         kinds = [row["kind"] for row in parsed]
         self.assertEqual(parsed[0]["kind"], "ocr")
         self.assertIn("find_one", kinds)

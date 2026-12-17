@@ -87,6 +87,16 @@ _STATE_ALIASES = {
 }
 
 
+def _in_desktop_clone() -> bool:
+    """当前进程是否运行在桌面分身子会话内（惰性导入，异常按 False）。"""
+    try:
+        from yes_nk.utils import desktop_clone
+
+        return bool(desktop_clone.in_clone())
+    except Exception:
+        return False
+
+
 def _normalise_state(state: Any) -> str:
     raw = str(state or "wait").strip().lower()
     return _STATE_ALIASES.get(raw, raw or "wait")
@@ -630,7 +640,13 @@ class LiveView(QWidget):
             self._remote_stamp = None
             self._tag = "实时画面"
             self.set_image(None)
-            if self.isVisible() and not self._local_timer.isActive():
+            # 分身进程内不再启动 500ms 本地预览（游戏就在分身桌面旁，重复绘制只会
+            # 白耗 CPU 与 RDP 编码带宽）。
+            if (
+                self.isVisible()
+                and not self._local_timer.isActive()
+                and not _in_desktop_clone()
+            ):
                 self._local_timer.start()
             self.update()
             return
@@ -658,6 +674,11 @@ class LiveView(QWidget):
             self.set_image(image)
 
     def _load_local(self) -> None:
+        if _in_desktop_clone():
+            # 分身进程内禁用本地预览：每 500ms 拷贝整帧 1080p BGR 并转 QImage 重绘
+            # 在分身桌面里毫无意义（游戏本身就画在分身桌面上）。
+            self._local_timer.stop()
+            return
         if self._remote_path is not None or not self.isVisible():
             return
         try:
@@ -686,6 +707,9 @@ class LiveView(QWidget):
         if self._remote_path is not None:
             if not self._remote_timer.isActive():
                 self._remote_timer.start()
+        elif _in_desktop_clone():
+            # 分身内停用 _local_timer；主桌面看分身画面的 _remote_timer 不受影响。
+            self._local_timer.stop()
         elif not self._local_timer.isActive():
             self._local_timer.start()
 

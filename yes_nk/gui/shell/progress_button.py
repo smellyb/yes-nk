@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from collections.abc import Callable
 import math
-import sys
 from typing import Any
 
 from PySide6.QtCore import (
@@ -20,6 +19,7 @@ from PySide6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import QWidget
 
 from yes_nk.gui import theme
+from yes_nk.gui.shell import motion
 from yes_nk.gui.shell.widgets import Button, mix
 
 
@@ -74,24 +74,9 @@ FRAME_MS = 16
 
 IDLE, BUSY, OK = "idle", "busy", "ok"
 
-_SPI_GETCLIENTAREAANIMATION = 0x1042
-
-
 def reduced_motion() -> bool:
-    """系统关闭「显示动画」时返回 True。"""
-    if sys.platform != "win32":
-        return False
-    try:
-        import ctypes
-
-        on = ctypes.c_int(1)
-        if not ctypes.windll.user32.SystemParametersInfoW(
-            _SPI_GETCLIENTAREAANIMATION, 0, ctypes.byref(on), 0
-        ):
-            return False
-        return not on.value
-    except Exception:
-        return False
+    """系统关闭「显示动画」或运行在桌面分身内时返回 True（统一委托 shell.motion）。"""
+    return motion.reduced_motion()
 
 
 class _Move:
@@ -419,6 +404,11 @@ class ProgressButton(Button):
         self._stage.update()
 
     def _run(self) -> None:
+        # 分身/减弱动效：所有 _Move 时长已被 _ms() 压成 0，只需静态重绘终态，
+        # 不启动 16ms 帧定时器，避免 60Hz 持续制造 RDP 脏区。
+        if self._reduced:
+            self._tick()
+            return
         if not self._frame.isActive():
             self._frame.start()
         self._tick()

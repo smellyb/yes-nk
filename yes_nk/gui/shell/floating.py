@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from PySide6.QtCore import QEvent, QObject, QPointF, QRectF, Qt, QTimer
 from PySide6.QtGui import QKeyEvent, QLinearGradient, QPainter, QPainterPath, QPen
-from PySide6.QtWidgets import QDialog, QFrame, QLayout, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QDialog, QFrame, QVBoxLayout, QWidget
 import shiboken6
 
 from yes_nk.gui import theme
@@ -88,9 +88,20 @@ class Floating(QDialog):
             self.setStyleSheet(theme.style_sheet())
 
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:
-        if watched is self.panel and event.type() == QEvent.Type.LayoutRequest:
+        if (
+            watched is self.panel
+            and event.type() == QEvent.Type.LayoutRequest
+            and self.isVisible()
+        ):
             self._queue_place()
         return super().eventFilter(watched, event)
+
+    def hideEvent(self, event) -> None:
+        # 隐藏/关闭后清理排队标记并停止上浮动画，避免 pending singleShot / 动画继续驱动 _place。
+        self._place_queued = False
+        if self._open.running():
+            self._open._anim.stop()
+        super().hideEvent(event)
 
     def keyPressEvent(self, event: QKeyEvent) -> None:
         if event.key() == Qt.Key.Key_Escape:
@@ -99,18 +110,21 @@ class Floating(QDialog):
         super().keyPressEvent(event)
 
     def _queue_place(self) -> None:
-        if not self._place_queued:
-            self._place_queued = True
-            QTimer.singleShot(0, self._place)
+        if self._place_queued or not self.isVisible():
+            return
+        self._place_queued = True
+        QTimer.singleShot(0, self._place)
 
     def content_height(self, width: int) -> int:
-        """在指定宽度下测量面板所需高度，不低于最小尺寸。"""
-        for inner in self.panel.findChildren(QLayout):
-            inner.invalidate()
+        """在指定宽度下测量面板所需高度，不低于最小尺寸。
+
+        只做纯测量：不在这里 invalidate 自身/子布局。内容或尺寸变化时 Qt 会
+        自行投递 LayoutRequest 并经由 eventFilter 排队一次 _place，若在测量
+        函数里无条件 invalidate 会让事件过滤器再次排队，形成零延迟自激循环。
+        """
         layout = self.panel.layout()
         if layout is None:
             return 0
-        layout.invalidate()
         layout.activate()
         need = layout.totalSizeHint().height()
         if layout.hasHeightForWidth():
@@ -125,18 +139,23 @@ class Floating(QDialog):
         if not shiboken6.isValid(self):
             return
         self._place_queued = False
+        if not self.isVisible():
+            return
         area = self.rect()
         if area.width() <= 0 or area.height() <= 0:
             return
         width = max(self.PANEL_WIDTH + 2 * Panel.SHADOW, self.least_width())
         width = min(width, max(120, area.width() - self.MARGIN))
-        self.panel.setFixedWidth(width)
+        if self.panel.width() != width:
+            self.panel.setFixedWidth(width)
         height = min(self.content_height(width), max(80, area.height() - self.MARGIN))
-        self.panel.setFixedHeight(height)
+        if self.panel.height() != height:
+            self.panel.setFixedHeight(height)
         shown = float(self._open.value)
         x = (area.width() - width) // 2
         y = (area.height() - height) // 2 + round(14 * (1 - shown))
-        self.panel.move(x, y)
+        if self.panel.x() != x or self.panel.y() != y:
+            self.panel.move(x, y)
         self.update()
 
     def resizeEvent(self, event) -> None:

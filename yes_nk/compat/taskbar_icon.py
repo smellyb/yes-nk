@@ -98,6 +98,16 @@ def apply_to_main_window(main_window, script_dir: str | os.PathLike | None = Non
     if sys.platform != "win32":
         return False
     logger = logging.getLogger(__name__)
+    try:
+        from PySide6.QtGui import QGuiApplication
+    except Exception:
+        # 兼容仅 mock 了 QIcon/QApplication 的单元测试环境，按既有路径继续。
+        QGuiApplication = None
+    if QGuiApplication is not None and QGuiApplication.instance() is None:
+        # 无 QApplication/QGuiApplication 上下文时构造 QIcon 会触发 Qt 原生 fail-fast
+        # （0xC0000409 / -1073740791），该崩溃不是 Python 异常，调用方 try/except 无法捕获。
+        logger.debug("taskbar icon: skipped (no QGuiApplication instance)")
+        return False
     if script_dir is None:
         script_dir = getattr(sys, "_MEIPASS", Path(__file__).resolve().parents[2])
     ok = False

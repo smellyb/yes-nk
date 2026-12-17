@@ -36,8 +36,25 @@ REVEAL_RING_MIN_PX = 6
 _SPI_GETCLIENTAREAANIMATION = 0x1042
 
 
+def in_desktop_clone() -> bool:
+    """当前进程是否运行在桌面分身子会话内（惰性导入，避免循环依赖，异常按 False）。"""
+    try:
+        from yes_nk.utils import desktop_clone
+
+        return bool(desktop_clone.in_clone())
+    except Exception:
+        return False
+
+
 def reduced_motion() -> bool:
-    """系统关闭「显示动画」或处于无界面测试时返回 True。"""
+    """系统关闭「显示动画」、处于无界面测试或运行在桌面分身内时返回 True。
+
+    桌面分身的画面要经 RDP 编码后在主桌面呈现，任何一帧动画都会多一块 RDP 脏区；
+    分身内统一按「减弱动效」处理，PageCover / HoverFade / Tween / ThemeReveal
+    全部自动直达终态，主桌面保持原样。
+    """
+    if in_desktop_clone():
+        return True
     if sys.platform != "win32":
         return False
     try:

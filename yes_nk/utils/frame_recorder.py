@@ -5,14 +5,23 @@
 2. 设置环境变量 `NK_RECORD_FRAMES=<目录>`（或 `YES_NK_RECORD_FRAMES`）；
 3. 启动参数 `--record-frames [目录]`。
 
-开启后：
-- 仅当抓到的画面相对上一保存帧均值变化 >= `NEW_FRAME_MIN_DIFF` 时，才保存 PNG（上限 `SAVE_MAX_SIZE`，最多 `MAX_FRAMES` 张）；
+开启后（低开销异步架构，调试常开也不会卡任务执行线程）：
+- 仅当抓到的画面相对上一保存帧均值变化 >= `NEW_FRAME_MIN_DIFF` 时，才在后台写盘队列中保存一帧：
+  默认 JPEG（`JPEG_QUALITY=80`，扩展名 `.jpg`；可用环境变量 `NK_RECORD_FRAMES_FORMAT=png` 或常量
+  `IMAGE_FORMAT` 切回 PNG），等比缩放至不超过 `SAVE_MAX_SIZE`（默认 1280×720），最多 `MAX_FRAMES` 张；
+- 常规帧按 `MIN_FRAME_INTERVAL`（默认 0.5s，约 2 FPS）节流；`click_box` / `click_relative` / `send_key`
+  等关键动作若画面有变化，可按更短的 `KEY_ACTION_MIN_INTERVAL` 独立存档，否则复用刚入队的最新帧名，
+  保证每次操作都能在 `reads.jsonl` 中准确关联到对应画面；
+- 图片缩放、编码、落盘以及 `reads.jsonl` 写入全部由单一后台守护线程从有界队列异步完成，
+  任务线程只做极轻量的采样去重判断；队列满时安全丢弃非关键中间帧并计数，在记录中明确标注降级，
+  绝不阻塞任务线程、绝不无限涨内存，也不留悬空文件名；
 - 每次 `find_one`、`ocr`、`click_box`、`click_relative`、`send_key` 都会往 `reads.jsonl` 追加一行结构化记录。
 """
 
 from __future__ import annotations
 
 import atexit
+from collections import deque
 import functools
 import json
 import os
@@ -29,9 +38,34 @@ from yes_nk.utils import image_io, test_run
 
 ENV = "NK_RECORD_FRAMES"
 LEGACY_ENV = "BD2_RECORD_FRAMES"
+FORMAT_ENV = "NK_RECORD_FRAMES_FORMAT"
+JPEG_QUALITY_ENV = "NK_RECORD_FRAMES_JPEG_QUALITY"
+
+
+def _env_int(name: str, default: int) -> int:
+    try:
+        raw = os.environ.get(name, "").strip()
+        return int(raw) if raw else default
+    except ValueError:
+        return default
+
+
+# 默认低开销 JPEG；设为 "png"（或环境变量 NK_RECORD_FRAMES_FORMAT=png）可切回 PNG。
+IMAGE_FORMAT = (os.environ.get(FORMAT_ENV, "").strip().lower() or "jpg")
+JPEG_QUALITY = max(1, min(100, _env_int(JPEG_QUALITY_ENV, 80)))
+PNG_COMPRESSION = 3
 MAX_FRAMES = 1500
-SAVE_MAX_SIZE = (1920, 1080)
+SAVE_MAX_SIZE = (1280, 720)
 NEW_FRAME_MIN_DIFF = 3.0
+MIN_FRAME_INTERVAL = 0.5
+KEY_ACTION_MIN_INTERVAL = 0.1
+KEY_ACTION_KINDS = frozenset({"click_box", "click_relative", "send_key"})
+THUMB_STRIDE = 32
+QUEUE_MAXSIZE = 16
+KEY_FRAME_RESERVE = 4
+ROW_QUEUE_MAXSIZE = 512
+FLUSH_TIMEOUT = 3.0
+ATEXIT_FLUSH_TIMEOUT = 2.5
 
 _lock = threading.Lock()
 _state: dict[str, Any] = {
@@ -40,9 +74,166 @@ _state: dict[str, Any] = {
     "reads": 0,
     "thumb": None,
     "name": None,
+    "last_frame_at": 0.0,
+    "dropped": 0,
     "installed": False,
 }
 _depth = threading.local()
+
+
+class _WriteQueue:
+    """有界异步写盘队列：帧任务优先于行任务，单消费者守护线程排空。"""
+
+    def __init__(self) -> None:
+        self.cond = threading.Condition()
+        self.frames: deque[dict[str, Any]] = deque()
+        self.rows: deque[tuple[Path, dict[str, Any]]] = deque()
+        self.key_frames = 0
+        self.outstanding = 0
+        self.dropped_rows = 0
+        self.worker: threading.Thread | None = None
+
+    def _ensure_worker_locked(self) -> None:
+        if self.worker is not None and self.worker.is_alive():
+            return
+        thread = threading.Thread(target=_writer_loop, name="nk-frame-recorder", daemon=True)
+        self.worker = thread
+        thread.start()
+
+    def put_frame(self, job: dict[str, Any], key: bool) -> bool:
+        """非阻塞入队；队列满（或非关键帧占满预留外配额）立即返回 False。"""
+        with self.cond:
+            total = len(self.frames)
+            if total >= QUEUE_MAXSIZE:
+                return False
+            if not key:
+                non_key = total - self.key_frames
+                if non_key >= max(1, QUEUE_MAXSIZE - KEY_FRAME_RESERVE):
+                    return False
+            self.frames.append(job)
+            if key:
+                self.key_frames += 1
+            self.outstanding += 1
+            self._ensure_worker_locked()
+            self.cond.notify_all()
+            return True
+
+    def put_row(self, session_dir: Path, row: dict[str, Any]) -> None:
+        """非阻塞入队；行队列自身有界，极端积压时丢弃最旧行并计数。"""
+        with self.cond:
+            while len(self.rows) >= ROW_QUEUE_MAXSIZE:
+                self.rows.popleft()
+                self.outstanding -= 1
+                self.dropped_rows += 1
+            self.rows.append((session_dir, row))
+            self.outstanding += 1
+            self._ensure_worker_locked()
+            self.cond.notify_all()
+
+    def wait_idle(self, timeout: float) -> bool:
+        deadline = time.monotonic() + max(0.0, float(timeout))
+        with self.cond:
+            while self.outstanding > 0:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return False
+                self.cond.wait(timeout=remaining)
+            return True
+
+
+_queue = _WriteQueue()
+
+
+def _frame_format() -> str:
+    return "png" if str(IMAGE_FORMAT).strip().lower().lstrip(".") == "png" else "jpg"
+
+
+def _write_frame_job(job: dict[str, Any]) -> bool:
+    """后台线程：缩放 + 编码 + 落盘单帧。"""
+    try:
+        image = job["image"]
+        max_w, max_h = int(SAVE_MAX_SIZE[0]), int(SAVE_MAX_SIZE[1])
+        height, width = int(image.shape[0]), int(image.shape[1])
+        if width > max_w or height > max_h:
+            scale = min(max_w / float(width), max_h / float(height))
+            new_w = max(1, min(max_w, int(round(width * scale))))
+            new_h = max(1, min(max_h, int(round(height * scale))))
+            image = cv2.resize(image, (new_w, new_h), interpolation=cv2.INTER_AREA)
+        if job.get("format") == "png":
+            params = [cv2.IMWRITE_PNG_COMPRESSION, int(PNG_COMPRESSION)]
+        else:
+            params = [cv2.IMWRITE_JPEG_QUALITY, int(JPEG_QUALITY)]
+        return bool(image_io.write(job["path"], image, params))
+    except Exception:
+        return False
+
+
+def _write_row_batch(
+    batch: list[tuple[Path, dict[str, Any]]],
+    failed: set[tuple[str, str]],
+    last_ok: dict[str, str | None],
+) -> None:
+    """后台线程：追加 reads.jsonl；若引用的帧写盘失败则降级复用上一成功帧名并标注。"""
+    grouped: dict[Path, list[str]] = {}
+    for session_dir, row in batch:
+        dir_key_text = str(session_dir)
+        frame = row.get("frame")
+        if isinstance(frame, str) and (dir_key_text, frame) in failed:
+            row["frame"] = last_ok.get(dir_key_text)
+            row.setdefault("frame_skipped", "write_failed")
+        try:
+            line = json.dumps(row, ensure_ascii=False, default=str)
+        except (TypeError, ValueError):
+            continue
+        grouped.setdefault(session_dir, []).append(line + "\n")
+    for session_dir, lines in grouped.items():
+        try:
+            with open(session_dir / "reads.jsonl", "a", encoding="utf-8") as out:
+                out.writelines(lines)
+        except OSError:
+            continue
+
+
+def _writer_loop() -> None:
+    """单一后台守护线程：帧任务优先（保证行落盘前图片已存在），再批量写行。"""
+    q = _queue
+    failed: set[tuple[str, str]] = set()
+    last_ok: dict[str, str | None] = {}
+    while True:
+        frame_job: dict[str, Any] | None = None
+        row_batch: list[tuple[Path, dict[str, Any]]] = []
+        with q.cond:
+            while not q.frames and not q.rows:
+                q.cond.wait()
+            if q.frames:
+                frame_job = q.frames.popleft()
+                if frame_job.get("key"):
+                    q.key_frames = max(0, q.key_frames - 1)
+            else:
+                while q.rows and len(row_batch) < 64:
+                    row_batch.append(q.rows.popleft())
+        processed = 1 if frame_job is not None else len(row_batch)
+        try:
+            if frame_job is not None:
+                try:
+                    ok = _write_frame_job(frame_job)
+                except Exception:
+                    ok = False
+                dir_key = str(frame_job["dir_key"])
+                fname = str(frame_job["name"])
+                if ok:
+                    last_ok[dir_key] = fname
+                else:
+                    failed.add((dir_key, fname))
+            elif row_batch:
+                try:
+                    _write_row_batch(row_batch, failed, last_ok)
+                except Exception:
+                    pass
+        finally:
+            with q.cond:
+                q.outstanding = max(0, q.outstanding - processed)
+                q.cond.notify_all()
 
 
 def default_record_dir() -> Path:
@@ -116,51 +307,100 @@ def is_active() -> bool:
 
 
 def session_stats() -> dict[str, Any]:
-    """返回当前录帧会话状态与已写入帧数/记录条数。"""
+    """返回当前录帧会话状态与已入队帧数/记录条数。"""
     with _lock:
         target = _state["dir"]
+        with _queue.cond:
+            pending = int(_queue.outstanding)
+            dropped_rows = int(_queue.dropped_rows)
         return {
             "active": target is not None,
             "dir": str(target) if target is not None else None,
             "frames": int(_state["count"]),
             "reads": int(_state["reads"]),
+            "dropped": int(_state["dropped"]),
+            "dropped_rows": dropped_rows,
+            "pending": pending,
+            "format": _frame_format(),
         }
 
 
 def _thumb(frame: np.ndarray) -> np.ndarray:
-    return frame[::16, ::16, :3].astype(np.float32).mean(axis=2)
+    """步长 32 抽样的亮度缩略图（仅 ~1/1024 像素，持 GIL 时间极短）。"""
+    return frame[::THUMB_STRIDE, ::THUMB_STRIDE, :3].astype(np.float32).mean(axis=2)
 
 
-def frame_name(frame: Any) -> str | None:
-    """将整帧（非小裁剪块）去重落盘并返回文件名，未开启或超限返回 None。"""
+def _scaled_dims(width: int, height: int) -> tuple[int, int]:
+    max_w, max_h = int(SAVE_MAX_SIZE[0]), int(SAVE_MAX_SIZE[1])
+    if width <= max_w and height <= max_h:
+        return width, height
+    scale = min(max_w / float(width), max_h / float(height))
+    new_w = max(1, min(max_w, int(round(width * scale))))
+    new_h = max(1, min(max_h, int(round(height * scale))))
+    return new_w, new_h
+
+
+def _record_frame(kind: str, frame: Any, now: float | None = None) -> tuple[str | None, str | None]:
+    """去重/节流判断并在决定保存时拷贝入队；返回 (帧文件名, 降级原因)。
+
+    返回的文件名只可能是已入队（后台必定落盘，除非写盘失败由写线程降级标注）的名字或 None，
+    不会返回因队列满而被丢弃的帧名，避免 reads.jsonl 出现悬空引用。
+    """
     if frame is None or getattr(frame, "ndim", 0) != 3:
-        return None
+        return None, None
     shape = getattr(frame, "shape", ())
     if len(shape) < 3 or shape[0] < 200 or shape[1] < 300:
-        return None
+        return None, None
+    stamp = time.monotonic() if now is None else now
+    thumb = _thumb(frame)
+    is_key = kind in KEY_ACTION_KINDS
     with _lock:
         target_dir = _state["dir"]
         if target_dir is None:
-            return None
-        thumb = _thumb(frame)
+            return None, None
         last = _state["thumb"]
+        last_name = _state["name"]
         if (
             last is not None
             and last.shape == thumb.shape
             and float(np.abs(last - thumb).mean()) < NEW_FRAME_MIN_DIFF
         ):
-            return _state["name"]
-        if _state["count"] >= MAX_FRAMES:
-            return None
-        _state["count"] += 1
-        name = f"{_state['count']:05d}_{shape[1]}x{shape[0]}.png"
-        _state["thumb"], _state["name"] = thumb, name
+            return last_name, None
+        interval = KEY_ACTION_MIN_INTERVAL if is_key else MIN_FRAME_INTERVAL
+        if last_name is not None and (stamp - float(_state["last_frame_at"])) < interval:
+            return last_name, None
+        if int(_state["count"]) >= MAX_FRAMES:
+            return None, None
+        seq = int(_state["count"]) + 1
+        out_w, out_h = _scaled_dims(int(shape[1]), int(shape[0]))
+        ext = _frame_format()
+        name = f"{seq:05d}_{out_w}x{out_h}.{ext}"
+        try:
+            # 仅在真正决定保存该帧时才做不可变拷贝；跳过/节流帧不拷贝整帧。
+            image = np.array(frame[:, :, :3], copy=True, order="C")
+        except Exception:
+            return last_name, "copy_failed"
+        job = {
+            "dir_key": target_dir,
+            "path": target_dir / name,
+            "name": name,
+            "image": image,
+            "format": ext,
+            "key": is_key,
+        }
+        if not _queue.put_frame(job, key=is_key):
+            _state["dropped"] = int(_state["dropped"]) + 1
+            return last_name, "queue_full"
+        _state["count"] = seq
+        _state["thumb"] = thumb
+        _state["name"] = name
+        _state["last_frame_at"] = stamp
+        return name, None
 
-    image = frame[:, :, :3]
-    width, height = SAVE_MAX_SIZE
-    if image.shape[1] > width or image.shape[0] > height:
-        image = cv2.resize(image, (width, height), interpolation=cv2.INTER_AREA)
-    image_io.write(target_dir / name, image, [cv2.IMWRITE_PNG_COMPRESSION, 3])
+
+def frame_name(frame: Any) -> str | None:
+    """将整帧（非小裁剪块）去重/节流并异步入队落盘，立即返回文件名；未开启或超限返回 None。"""
+    name, _ = _record_frame("frame", frame)
     return name
 
 
@@ -183,22 +423,31 @@ def _format_box(box: Any) -> str:
 
 
 def note(kind: str, frame: Any, **fields: Any) -> None:
-    """向 reads.jsonl 追加一条识别/OCR/动作记录。"""
+    """向 reads.jsonl 追加一条识别/OCR/动作记录（异步入队，任务线程零磁盘 I/O）。"""
     target_dir = folder()
     if target_dir is None:
         return
     try:
-        fname = frame_name(frame)
-        row = {"t": round(time.time(), 2), "kind": kind, "frame": fname, **fields}
+        name, skipped = _record_frame(kind, frame)
+        row: dict[str, Any] = {"t": round(time.time(), 2), "kind": kind, "frame": name, **fields}
+        if skipped:
+            row.setdefault("frame_skipped", skipped)
         with _lock:
             current_dir = _state["dir"]
-            if current_dir is None:
+            if current_dir is None or current_dir != target_dir:
                 return
-            with open(current_dir / "reads.jsonl", "a", encoding="utf-8") as out:
-                out.write(json.dumps(row, ensure_ascii=False, default=str) + "\n")
             _state["reads"] = int(_state["reads"]) + 1
+        _queue.put_row(target_dir, row)
     except Exception:
         pass
+
+
+def flush(timeout: float = FLUSH_TIMEOUT) -> bool:
+    """等待后台写盘队列排空；超时返回 False（不抛异常）。"""
+    try:
+        return _queue.wait_idle(timeout)
+    except Exception:
+        return False
 
 
 def _resolve_task_frame(task: Any, explicit: Any = None) -> Any:
@@ -391,12 +640,14 @@ def start_recording(target_dir: str | Path) -> Path:
         _state["reads"] = 0
         _state["thumb"] = None
         _state["name"] = None
+        _state["last_frame_at"] = 0.0
+        _state["dropped"] = 0
     _ensure_wrapped()
     return session_dir
 
 
-def stop_recording() -> Path | None:
-    """停止当前帧录制，保留有内容的会话并清理空目录；返回刚才的目录或 None。"""
+def stop_recording(timeout: float = FLUSH_TIMEOUT) -> Path | None:
+    """停止当前帧录制：带超时排空后台写盘队列，保留有内容的会话并清理空目录；返回刚才的目录或 None。"""
     with _lock:
         prev = _state["dir"]
         _state["dir"] = None
@@ -404,7 +655,10 @@ def stop_recording() -> Path | None:
         _state["reads"] = 0
         _state["thumb"] = None
         _state["name"] = None
-    if prev is not None and prev.is_dir():
+        _state["last_frame_at"] = 0.0
+        _state["dropped"] = 0
+    drained = _queue.wait_idle(timeout)
+    if prev is not None and drained and prev.is_dir():
         try:
             if not any(prev.iterdir()):
                 prev.rmdir()
@@ -446,7 +700,11 @@ def latest_session_summary(
         return None
     jsonl_path = candidates[0]
     session_dir = jsonl_path.parent
-    png_count = len(list(session_dir.glob("*.png")))
+    image_count = sum(
+        1
+        for entry in session_dir.iterdir()
+        if entry.is_file() and entry.suffix.lower() in (".jpg", ".jpeg", ".png")
+    )
     lines = [
         ln
         for ln in jsonl_path.read_text(encoding="utf-8", errors="replace").splitlines()
@@ -473,7 +731,7 @@ def latest_session_summary(
 
     out = [
         f"录制会话：{session_dir}",
-        f"去重截图：{png_count} 张 · 事件记录：{len(parsed_rows)} 条",
+        f"去重截图：{image_count} 张 · 事件记录：{len(parsed_rows)} 条",
         "事件分类：" + "，".join(f"{k}={v}" for k, v in sorted(kind_counts.items())),
         "",
         "按任务统计（总记录 / 未命中次数）：",
@@ -502,4 +760,11 @@ def latest_session_summary(
     return "\n".join(out)
 
 
-atexit.register(stop_recording)
+def _on_exit() -> None:
+    try:
+        stop_recording(timeout=ATEXIT_FLUSH_TIMEOUT)
+    except Exception:
+        pass
+
+
+atexit.register(_on_exit)

@@ -34,6 +34,12 @@ NOTICE_KEEP_SECONDS = 300.0
 NOTICE_MAX = 5
 NOTICE_CHECK_MS = 1000
 STARTUP_SWEEP_MS = 5000
+# 与 tools/clone_desktop/CloneDesktop.cs 的 StartStartupSweep（5 分钟）生命周期对齐。
+STARTUP_SWEEP_WINDOW_SECONDS = 300.0
+WARN_LOG_INTERVAL_SECONDS = 30.0
+LIVE_ENCODE_WAIT_SECONDS = 5.0
+LIVE_WORKER_NAME = "clone-live-encoder"
+SWEEP_WORKER_NAME = "clone-startup-sweep"
 
 _notices: list[dict[str, Any]] = []
 _notices_lock = threading.Lock()
@@ -44,6 +50,41 @@ _startup_pause_timer: Any = None
 _loop_timers: list[Any] = []
 
 _last_live: dict[str, Any] = {"running": False, "frame": None, "own_at": 0.0}
+
+_warn_lock = threading.Lock()
+_warn_last: dict[tuple[str, str], float] = {}
+
+_sweep_window: dict[str, Any] = {
+    "started_at": 0.0,
+    "deadline": 0.0,
+    "timer": None,
+    "expired_logged": False,
+}
+_sweep_cond = threading.Condition()
+_sweep_requested = False
+_sweep_inflight = False
+_sweep_thread: threading.Thread | None = None
+_sweep_thread_guard = threading.Lock()
+
+_live_cond = threading.Condition(threading.Lock())
+_live_pending: dict[str, Any] | None = None
+_live_seq = 0
+_live_results: dict[int, bool] = {}
+_live_encoded_frame: Any = None
+_live_worker: threading.Thread | None = None
+_live_worker_guard = threading.Lock()
+
+
+def _warn_limited(source: str, exc: BaseException) -> None:
+    """限频告警：相同来源与异常类型每 30 秒至少写一条 warning（含异常信息）。"""
+    key = (str(source), type(exc).__name__)
+    now = time.monotonic()
+    with _warn_lock:
+        last = _warn_last.get(key)
+        if last is not None and (now - last) < WARN_LOG_INTERVAL_SECONDS:
+            return
+        _warn_last[key] = now
+    logger.warning(f"clone: {source} failed ({type(exc).__name__}: {exc})")
 
 
 def _tr(text: str) -> str:
@@ -576,7 +617,8 @@ def _call_system_sweep(name: str) -> list[str]:
         pass
     try:
         result = fn()
-    except Exception:
+    except Exception as exc:
+        _warn_limited(f"sweep.{name}", exc)
         return []
     return list(result) if isinstance(result, (list, tuple, set)) else []
 
@@ -595,17 +637,128 @@ def _close_remote_tools() -> None:
     _ = left
 
 
+def _co_initialize() -> bool:
+    """在清理后台线程初始化 COM（Schedule.Service / WScript.Shell 需要）。"""
+    try:
+        import pythoncom
+
+        pythoncom.CoInitialize()
+        return True
+    except Exception as exc:
+        logger.debug(f"clone: COM initialize skipped in sweep thread ({exc})")
+        return False
+
+
+def _co_uninitialize() -> None:
+    try:
+        import pythoncom
+
+        pythoncom.CoUninitialize()
+    except Exception as exc:
+        logger.debug(f"clone: COM uninitialize skipped in sweep thread ({exc})")
+
+
+def _run_sweep_cycle() -> None:
+    try:
+        _close_startup_programs()
+    except Exception as exc:
+        _warn_limited("sweep.startup", exc)
+    try:
+        _close_remote_tools()
+    except Exception as exc:
+        _warn_limited("sweep.remote", exc)
+
+
+def _sweep_worker_loop() -> None:
+    """单一后台清理线程：串行执行清理周期，避免阻塞 Qt GUI 主线程。"""
+    global _sweep_requested, _sweep_inflight
+    while True:
+        with _sweep_cond:
+            while not _sweep_requested:
+                _sweep_cond.wait()
+            _sweep_requested = False
+            _sweep_inflight = True
+        com_ready = False
+        try:
+            com_ready = _co_initialize()
+            _run_sweep_cycle()
+        except Exception as exc:
+            _warn_limited("sweep", exc)
+        finally:
+            if com_ready:
+                _co_uninitialize()
+            with _sweep_cond:
+                _sweep_inflight = False
+                _sweep_cond.notify_all()
+
+
+def _ensure_sweep_worker() -> threading.Thread:
+    global _sweep_thread
+    with _sweep_thread_guard:
+        worker = _sweep_thread
+        if worker is None or not worker.is_alive():
+            worker = threading.Thread(
+                target=_sweep_worker_loop,
+                name=SWEEP_WORKER_NAME,
+                daemon=True,
+            )
+            _sweep_thread = worker
+            worker.start()
+        return worker
+
+
+def dispatch_startup_sweep() -> bool:
+    """把一轮清理派发到后台单线程；上一轮尚未结束时返回 False（不叠派）。"""
+    global _sweep_requested
+    _ensure_sweep_worker()
+    with _sweep_cond:
+        if _sweep_requested or _sweep_inflight:
+            return False
+        _sweep_requested = True
+        _sweep_cond.notify_all()
+    return True
+
+
+def _safe_sweep() -> None:
+    """sweep_timer 回调：超过 5 分钟窗口自动停表，否则只做非阻塞后台派发。"""
+    try:
+        now = time.monotonic()
+        deadline = float(_sweep_window.get("deadline") or 0.0)
+        if deadline > 0.0 and now >= deadline:
+            timer = _sweep_window.get("timer")
+            if timer is not None:
+                try:
+                    timer.stop()
+                except Exception as exc:
+                    _warn_limited("sweep.stop_timer", exc)
+            if not _sweep_window.get("expired_logged"):
+                _sweep_window["expired_logged"] = True
+                logger.info(
+                    f"clone: startup sweep window finished after "
+                    f"{int(STARTUP_SWEEP_WINDOW_SECONDS)}s; sweep_timer stopped"
+                )
+            return
+        dispatch_startup_sweep()
+    except Exception as exc:
+        _warn_limited("sweep", exc)
+
+
 # --------------------------------------------------------------- live picture
 
 
 def _capture_live_frame() -> Any:
-    """获取当前正在运行任务的最新帧；无近期帧时自行抓取一次（限频）。"""
+    """从执行器已有缓存帧取图；绝不调用 capture_method.get_frame()。
+
+    抓图帧锁（get_frame_lock）可能被后台任务长时间持有，Qt GUI 主线程一旦
+    兜底同步 get_frame() 就会卡死（Event ID 1002）。这里只读取最新的缓存帧引用。
+    """
     frame = None
     try:
         from yes_nk.gui.live_screenshot import _recent_executor_frame
 
         frame = _recent_executor_frame(LIVE_FRAME_AGE)
-    except Exception:
+    except Exception as exc:
+        _warn_limited("live.recent_frame", exc)
         frame = None
     if frame is not None:
         return frame
@@ -621,62 +774,42 @@ def _capture_live_frame() -> Any:
                     candidate = getattr(executor, attr, None)
                     if candidate is not None and hasattr(candidate, "shape"):
                         return candidate
-    except Exception:
-        pass
-
-    now = time.time()
-    if now - float(_last_live.get("own_at", 0.0)) < OWN_CAPTURE_GAP:
-        return None
-    _last_live["own_at"] = now
-    try:
-        method = getattr(data.device_manager(), "capture_method", None)
-        if method is None:
-            return None
-        connected = getattr(method, "connected", None)
-        if callable(connected):
-            try:
-                if not connected():
-                    return None
-            except Exception:
-                return None
-        elif connected is False:
-            return None
-        getter = getattr(method, "get_frame", None)
-        if not callable(getter):
-            return None
-        return getter()
-    except Exception:
-        return None
+    except Exception as exc:
+        _warn_limited("live.executor_frame", exc)
+    return None
 
 
 def _running_now() -> bool:
+    """轻量只读判断是否在运行，避免每 250ms 深拷贝整份 run_report。"""
     try:
-        if run_report.active() is not None:
+        if getattr(run_report, "_active", None) is not None:
             return True
-    except Exception:
-        pass
+    except Exception as exc:
+        _warn_limited("live.running_report", exc)
     try:
         if data.busy():
             return True
-    except Exception:
-        pass
+    except Exception as exc:
+        _warn_limited("live.running_busy", exc)
     return bool(_last_live.get("running"))
 
 
-def publish_live_frame() -> bool:
-    """分身内：将当前画面缩放到 <=960px 宽并按 JPEG q80 写入 clone-live.jpg。"""
-    if not _running_now():
-        return False
-    frame = _capture_live_frame()
-    if frame is None or frame is _last_live.get("frame"):
-        return False
+def _reset_live_encoder_state() -> None:
+    """测试辅助：清空实时帧编码器的待处理状态（后台线程保留复用）。"""
+    global _live_pending, _live_encoded_frame
+    with _live_cond:
+        _live_pending = None
+        _live_encoded_frame = None
+        _live_results.clear()
+        _last_live.update({"running": False, "frame": None, "own_at": 0.0})
+
+
+def _encode_and_write_live_frame(frame: Any) -> bool:
+    """在后台线程中缩放 <=960px 宽、编码 JPEG q80 并原子写入画布文件。"""
     try:
         height, width = int(frame.shape[0]), int(frame.shape[1])
-    except Exception:
-        return False
-    if width <= 0 or height <= 0:
-        return False
-    try:
+        if width <= 0 or height <= 0:
+            return False
         import cv2
 
         out = frame
@@ -686,21 +819,135 @@ def publish_live_frame() -> bool:
                 (LIVE_WIDTH, max(1, round(height * LIVE_WIDTH / width))),
             )
         ok, encoded = cv2.imencode(".jpg", out, [cv2.IMWRITE_JPEG_QUALITY, 80])
-    except Exception:
+    except Exception as exc:
+        _warn_limited("live.encode", exc)
         return False
     if not ok:
         return False
-    _last_live["frame"] = frame
     try:
         clone.write_live(encoded.tobytes())
-    except OSError:
-        # 主桌面可能正在读旧图；下一拍再写。
-        _last_live["frame"] = None
-        return False
-    except Exception:
-        _last_live["frame"] = None
+    except Exception as exc:
+        _warn_limited("live.write", exc)
         return False
     return True
+
+
+def _live_encoder_loop() -> None:
+    """单一后台守护线程：只处理“最新 1 帧”槽位，避免编码/写盘积压。"""
+    global _live_pending, _live_encoded_frame
+    while True:
+        with _live_cond:
+            while _live_pending is None:
+                _live_cond.wait()
+            item = _live_pending
+            _live_pending = None
+        seq = int(item.get("seq") or 0)
+        frame = item.get("frame")
+        ok = False
+        try:
+            with _live_cond:
+                unchanged = frame is _live_encoded_frame
+            if frame is not None and not unchanged:
+                ok = _encode_and_write_live_frame(frame)
+        except Exception as exc:
+            _warn_limited("live.worker", exc)
+            ok = False
+        finally:
+            with _live_cond:
+                if ok:
+                    _live_encoded_frame = frame
+                    if _live_pending is None:
+                        _last_live["frame"] = frame
+                elif _last_live.get("frame") is frame:
+                    _last_live["frame"] = _live_encoded_frame
+                _live_results[seq] = bool(ok)
+                if len(_live_results) > 16:
+                    for old_seq in sorted(_live_results)[:-8]:
+                        _live_results.pop(old_seq, None)
+                _live_cond.notify_all()
+
+
+def _ensure_live_worker() -> threading.Thread:
+    global _live_worker
+    with _live_worker_guard:
+        worker = _live_worker
+        if worker is None or not worker.is_alive():
+            worker = threading.Thread(
+                target=_live_encoder_loop,
+                name=LIVE_WORKER_NAME,
+                daemon=True,
+            )
+            _live_worker = worker
+            worker.start()
+        return worker
+
+
+def _submit_live_frame(frame: Any) -> int:
+    """把帧放入“只保留最新 1 帧”的槽位；被覆盖的旧挂起帧立即标记为跳过。"""
+    global _live_seq, _live_pending
+    _ensure_live_worker()
+    with _live_cond:
+        _live_seq += 1
+        seq = _live_seq
+        old = _live_pending
+        if old is not None:
+            _live_results[int(old.get("seq") or 0)] = False
+        _live_pending = {"seq": seq, "frame": frame}
+        _last_live["frame"] = frame
+        _live_cond.notify_all()
+    return seq
+
+
+def _wait_live_result(seq: int, timeout: float = LIVE_ENCODE_WAIT_SECONDS) -> bool:
+    deadline = time.monotonic() + max(0.05, float(timeout))
+    with _live_cond:
+        while seq not in _live_results:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return False
+            _live_cond.wait(remaining)
+        return bool(_live_results.get(seq, False))
+
+
+def publish_live_frame(wait: bool = True) -> bool:
+    """分身内：把最新缓存帧交给后台线程缩放并按 JPEG q80 写入 clone-live.jpg。
+
+    ``wait=True``（默认，兼容既有调用方与测试）等待本轮编码写盘完成并返回是否成功；
+    ``wait=False``（live_timer 路径）只入队“最新 1 帧”槽位后立即返回，不阻塞 GUI 线程。
+    两种模式都只在后台线程执行 cv2.resize / cv2.imencode / clone.write_live，
+    且绝不调用 capture_method.get_frame()。
+    """
+    if not _running_now():
+        return False
+    frame = _capture_live_frame()
+    if frame is None:
+        return False
+    with _live_cond:
+        unchanged = frame is _live_encoded_frame
+    if frame is _last_live.get("frame") or unchanged:
+        return False
+    try:
+        height, width = int(frame.shape[0]), int(frame.shape[1])
+    except Exception as exc:
+        _warn_limited("live.frame_shape", exc)
+        return False
+    if width <= 0 or height <= 0:
+        return False
+    try:
+        seq = _submit_live_frame(frame)
+    except Exception as exc:
+        _warn_limited("live.submit", exc)
+        return False
+    if not wait:
+        return True
+    return _wait_live_result(seq)
+
+
+def _safe_live() -> None:
+    try:
+        publish_live_frame(wait=False)
+    except Exception as exc:
+        _warn_limited("live", exc)
 
 
 _publish_live = publish_live_frame
@@ -738,6 +985,20 @@ def front_is_ours() -> bool:
 # --------------------------------------------------------------- clone loops
 
 
+def _safe_poll() -> None:
+    try:
+        poll_pending_job()
+    except Exception as exc:
+        _warn_limited("poll", exc)
+
+
+def _safe_publish() -> None:
+    try:
+        publish_status()
+    except Exception as exc:
+        _warn_limited("publish", exc)
+
+
 def _stop_old_loops() -> None:
     global _loop_timers
     for timer in _loop_timers:
@@ -746,6 +1007,9 @@ def _stop_old_loops() -> None:
         except Exception:
             pass
     _loop_timers = []
+    _sweep_window.update(
+        {"started_at": 0.0, "deadline": 0.0, "timer": None, "expired_logged": False}
+    )
 
 
 def start_clone_loops(parent_qobject: Any = None) -> list[Any]:
@@ -759,34 +1023,6 @@ def start_clone_loops(parent_qobject: Any = None) -> list[Any]:
 
     _stop_old_loops()
     _hook_notices()
-
-    def _safe_poll() -> None:
-        try:
-            poll_pending_job()
-        except Exception:
-            pass
-
-    def _safe_publish() -> None:
-        try:
-            publish_status()
-        except Exception:
-            pass
-
-    def _safe_live() -> None:
-        try:
-            publish_live_frame()
-        except Exception:
-            pass
-
-    def _safe_sweep() -> None:
-        try:
-            _close_startup_programs()
-        except Exception:
-            pass
-        try:
-            _close_remote_tools()
-        except Exception:
-            pass
 
     status_timer = QTimer(parent_qobject)
     status_timer.setInterval(1000)
@@ -804,8 +1040,19 @@ def start_clone_loops(parent_qobject: Any = None) -> list[Any]:
     sweep_timer.setInterval(STARTUP_SWEEP_MS)
     sweep_timer.timeout.connect(_safe_sweep)
 
+    started_at = time.monotonic()
+    _sweep_window.update(
+        {
+            "started_at": started_at,
+            "deadline": started_at + STARTUP_SWEEP_WINDOW_SECONDS,
+            "timer": sweep_timer,
+            "expired_logged": False,
+        }
+    )
+
     _safe_poll()
     _safe_publish()
+    # 仅非阻塞派发到后台单线程，绝不在 Qt 主线程同步跑清理。
     _safe_sweep()
 
     status_timer.start()

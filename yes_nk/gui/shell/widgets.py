@@ -769,7 +769,11 @@ def attach_hint(widget: QWidget, text: str, below: bool = False) -> bool:
 
 
 class _Spin:
-    """全应用共享的 33ms 旋转定时器（多个 Spinner/StateIcon 复用单个 QTimer）。"""
+    """全应用共享的 33ms 旋转定时器（多个 Spinner/StateIcon 复用单个 QTimer）。
+
+    motion.reduced_motion() 为 True（系统关闭动画或运行在桌面分身内）时完全不启动
+    周期定时器，只静态绘制一次当前角度，避免 30Hz 持续制造 RDP 脏区。
+    """
 
     timer: QTimer | None = None
     angle = 0.0
@@ -778,6 +782,13 @@ class _Spin:
     @classmethod
     def add(cls, widget: QWidget) -> None:
         cls.widgets.add(widget)
+        if motion.reduced_motion():
+            cls._stop_timer()
+            try:
+                widget.update()
+            except RuntimeError:
+                cls.widgets.discard(widget)
+            return
         if cls.timer is None:
             cls.timer = QTimer()
             cls.timer.setInterval(33)
@@ -786,13 +797,21 @@ class _Spin:
             cls.timer.start()
 
     @classmethod
-    def remove(cls, widget: QWidget) -> None:
-        cls.widgets.discard(widget)
-        if not cls.widgets and cls.timer is not None:
+    def _stop_timer(cls) -> None:
+        if cls.timer is not None and cls.timer.isActive():
             cls.timer.stop()
 
     @classmethod
+    def remove(cls, widget: QWidget) -> None:
+        cls.widgets.discard(widget)
+        if not cls.widgets:
+            cls._stop_timer()
+
+    @classmethod
     def _tick(cls) -> None:
+        if motion.reduced_motion():
+            cls._stop_timer()
+            return
         cls.angle = (cls.angle + 12.0) % 360.0
         for widget in list(cls.widgets):
             try:
